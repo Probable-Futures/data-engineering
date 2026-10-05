@@ -1,8 +1,5 @@
 """The single source of truth for how warming levels + statistics become GeoJSON properties.
 
-Both the GeoJSON writer and the (future) database writer import this, so the two can never
-disagree about names or which statistic is the low/mid/high value.
-
 The property names match what the current live-map recipes and styles already read, e.g.
 `data_baseline_mid`, `data_1c_mid`, `data_1_5c_low`, `data_3c_high`.
 """
@@ -39,13 +36,9 @@ def role_stat(role: str, ind: Indicator) -> str:
 def property_plan(ind: Indicator, levels: Sequence[float] = WARMING_LEVELS) -> list[PlanEntry]:
     """The full list of (property_name, warming_level, stat) an indicator must emit.
 
-    18 entries by default: 6 warming levels x {low, mid, high}.
-
-    `levels` narrows that. ERA5 builds pass `config.ERA5_WARMING_LEVELS` and get 6 entries, because
-    observations only reach ~1.2 °C of warming — there is no 2 °C or 3 °C world to aggregate. The
-    absent levels are omitted rather than emitted as null: a property that is null everywhere would
-    render as the no-data colour across the whole map, which reads as a broken map rather than as
-    "this level does not exist".
+    18 entries by default: 6 warming levels x {low, mid, high}. ERA5 builds pass
+    `config.ERA5_WARMING_LEVELS` and get 6: absent levels are omitted, not emitted as null, which
+    would paint the whole map in the no-data colour.
     """
     plan: list[PlanEntry] = []
     for wl in levels:

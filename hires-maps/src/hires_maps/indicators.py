@@ -5,9 +5,7 @@ pipeline (`conf.yaml`): heat and drought maps use the mean, precipitation / wate
 use the median (p50).
 
 `is_change` marks the maps the app publishes as a *change from baseline* rather than an absolute
-value — the `CHANGE_MAPS_IDS` list in `geojson/Makefile`, intersected with what the new data
-ships. The app never paints the baseline layer for these (it bumps 0.5 °C to 1.0 °C), so their
-`data_baseline_*` properties are set to 0.
+value — the `CHANGE_MAPS_IDS` list in `geojson/Makefile`.
 
 `transform` names a unit conversion from `transforms.py`, for the stores whose units do not
 match the live map (the drought pair and water balance). `unit` is always the unit AFTER the
@@ -44,8 +42,6 @@ _INDICATORS: list[Indicator] = [
     Indicator("days-above-35c", "40105", "days", mid_stat="mean"),
     Indicator("days-above-38c", "40106", "days", mid_stat="mean"),
     Indicator("days-above-45c", "40107", "days", mid_stat="mean"),
-    # Live as `days-above-50C_v03` (conf.yaml: `use_mean_for_mid: True`). There is no ERA5 file for
-    # this threshold, so `era5-map` cannot run on it -- `build` and `diff` both can.
     Indicator("days-above-50c", "40110", "days", mid_stat="mean"),
     Indicator("days-above-26c-wbmax", "40301", "days", mid_stat="mean"),
     Indicator("days-above-28c-wbmax", "40302", "days", mid_stat="mean"),
@@ -72,16 +68,9 @@ _INDICATORS: list[Indicator] = [
     # drought: absolute maps, but the store holds a 0-1 fraction where the live maps are 0-100.
     Indicator("probability-of-drought", "40702", "%", mid_stat="mean", transform="pct100"),
     Indicator("probability-of-extreme-drought", "40701", "%", mid_stat="mean", transform="pct100"),
-    # ERA5-only. There is no downscaled store for this one, so `build`/`diff` cannot run on it --
-    # `stores.list_on_disk()` never yields it, which keeps it out of the `-all` commands. It is here
-    # so the ERA5 builds have its live id, unit and mid statistic. From `conf.yaml`:
-    # `use_mean_for_mid: False`, and the name ends "differences relative to 1971-2000".
+    # No downscaled store yet, so only the ERA5 builds and `v3-absolute` can use this one.
     Indicator("dry-hot-days", "40607", "days", mid_stat="p50", is_change=True),
-    # No ERA5 file, so `era5-map` and `era5-diff` cannot run on it. Everything else can: the
-    # downscaled store arrived later than the rest and the live export exists, so `build`, `diff`,
-    # `absolute` and `v3-absolute` all work. The slug must match the store folder exactly
-    # (`stores.store_path` builds the path from it), which is why it is the longer
-    # `wildfire-danger-days` and not `conf.yaml`'s `change-wildfire-days_v03`.
+    # The slug must match the store folder, not conf.yaml's `change-wildfire-days_v03`.
     Indicator("wildfire-danger-days", "40704", "days", mid_stat="p50", is_change=True),
 ]
 
@@ -90,3 +79,11 @@ INDICATORS: dict[str, Indicator] = {i.slug: i for i in _INDICATORS}
 
 def get(slug: str) -> Indicator | None:
     return INDICATORS.get(slug)
+
+
+def require(slug: str) -> Indicator:
+    """The registry entry for `slug`, or a ValueError naming it."""
+    ind = INDICATORS.get(slug)
+    if ind is None:
+        raise ValueError(f"unknown indicator '{slug}'")
+    return ind

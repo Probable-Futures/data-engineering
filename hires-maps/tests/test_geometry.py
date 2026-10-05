@@ -3,17 +3,8 @@
 from hires_maps.geometry import cell_ring
 
 
-def test_ring_is_closed_square():
-    ring = cell_ring(35.5, 33.8, half=0.05)
-    assert ring[0] == ring[-1]  # closed
-    assert len(ring) == 5
-    # ±0.05 around the centre
-    assert ring[0] == [35.45, 33.75]
-    assert ring[2] == [35.55, 33.85]
-
-
-def test_ring_winding_order():
-    # lower-left, lower-right, upper-right, upper-left, back to lower-left
+def test_ring_is_a_closed_square_from_the_lower_left_corner():
+    # lower-left, lower-right, upper-right, upper-left, back to lower-left; ±0.05 around the centre
     w, s = 35.45, 33.75
     e, n = 35.55, 33.85
     assert cell_ring(35.5, 33.8, half=0.05) == [[w, s], [e, s], [e, n], [w, n], [w, s]]

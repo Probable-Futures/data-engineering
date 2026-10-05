@@ -1,9 +1,16 @@
-"""Fixtures shared by the builder and comparison-builder tests.
+"""Fakes for the three data sources (v4 store, live v3 export, ERA5 netCDF), and output helpers.
 
-Three fakes, one per data source the package reads: a Zarr-shaped store for the v4 data, a
-`.geojsonld` for the live v3 map, and a netCDF for ERA5. Each fixture also redirects the
-module-level opener or path the code under test reads, because a test that forgets that step is a
-test that reads the real data off disk.
+Each fake also redirects the module-level opener or path the code reads, so a test cannot fall
+through to the real data on disk.
+
+**The fakes are anchored at the north-west corner of the real global grids, and have to be.**
+`livemaps` and `era5.parent_index` index from the true origins (89.8°N/-179.8° for v3, 90°N/-180°
+for ERA5), so a fake placed anywhere else maps every cell off-grid, every comparison comes back
+null, and the tests pass while asserting nothing. In units of 0.025°, `LAND` (89.8°N, -179.8°)
+falls in ERA5 row (3600 - 3592 + 5) // 10 = 1 and column (-7192 + 7200 + 5) // 10 = 1, the one
+populated fake ERA5 cell; `OURS_ONLY` (-179.6°) falls in column 0, which is empty. The ERA5 fake
+is two columns wide and longitude wraps, so about half of any real-width grid finds a value:
+`Coverage.theirs_only` is meaningless against it and is never asserted.
 """
 
 from __future__ import annotations
@@ -17,36 +24,63 @@ import pytest
 import xarray as xr
 
 from hires_maps import era5, livemaps, stores
-from hires_maps.config import ERA5_WARMING_LEVELS
-from hires_maps.indicators import get
+from hires_maps.config import ERA5_WARMING_LEVELS, WARMING_LEVELS
+from hires_maps.geojson import build_diff, build_era5_v3_diff, build_era5_v4_diff
+from hires_maps.indicators import Indicator, require
 from hires_maps.mapping import property_plan
 
-# The fake ERA5 grid is anchored at the **top-left of the real global grid**, and has to be.
-# `era5.parent_index` does absolute arithmetic against the true origin (+90°, -180°), so a fake
-# placed anywhere else yields out-of-range indices, every cell comes back null, and the tests pass
-# while asserting nothing. Cell (1, 1) — 89.75°N, -179.75° — is the only one given a value.
-ERA5_FAKE_LAT = (90.0, 89.75)
-ERA5_FAKE_LON = (-180.0, -179.75)
+LAND = (89.8, -179.8)  # (lat, lon): a live 0.2° centre, inside the populated ERA5 cell
+OURS_ONLY = (89.8, -179.6)  # also a live centre, but outside the populated ERA5 cell
+ERA5_LAT = (90.0, 89.75)
+ERA5_LON = (-180.0, -179.75)
+HEAT_VARS = ("mean", "perc05", "perc50", "perc95")
+WATER_VARS = ("mean", "perc_5", "perc_50", "perc_95")
+
+
+def all_props(
+    ind: Indicator, value: float, *, baseline: float | None = None, levels=WARMING_LEVELS
+) -> dict[str, float]:
+    """Every property `ind` plans at `levels` set to `value`, or to `baseline` at the 0.5 level."""
+    return {
+        name: baseline if baseline is not None and wl == 0.5 else value
+        for name, wl, _ in property_plan(ind, levels)
+    }
+
+
+def read_features(path: str | Path) -> list[dict]:
+    """The features of a `.geojsonld` file, in file order."""
+    return [json.loads(line) for line in Path(path).read_text().splitlines()]
+
+
+def ring_extent(feature: dict) -> tuple[float, float, float, float]:
+    """(west, south, east, north) of a feature's polygon."""
+    ring = feature["geometry"]["coordinates"][0]
+    lons = [p[0] for p in ring]
+    lats = [p[1] for p in ring]
+    return min(lons), min(lats), max(lons), max(lats)
 
 
 @pytest.fixture
 def fake_store(monkeypatch) -> Callable[..., xr.Dataset]:
-    """Build a tiny in-memory store for one indicator and make `stores.open_store` return it.
+    """Make `stores.open_store` return a tiny in-memory store; returns it for further edits.
 
-    Cell (0, 0) is the only land: every other cell stays NaN, so a build emits exactly one feature
-    and the ocean path is exercised at the same time. `values` is either one number used at every
-    warming level, or a `{warming_level: value}` dict when the levels have to differ. The Dataset
-    comes back so a test can flip individual cells afterwards.
+    `values` is a number or `{warming_level: number}` written to every stat of the `land` cells
+    (the rest is ocean), or a 2-D `(lat, lon)` array written to every level and stat.
     """
 
-    def make(slug: str, values: float | dict[float, float], *, lat=(10.0,), lon=(20.0, 20.1)):
-        plan = property_plan(get(slug))
+    def make(slug: str, values, *, lat=(LAND[0],), lon=(LAND[1], OURS_ONLY[1]), land=((0, 0),)):
+        plan = property_plan(require(slug))
         wls = sorted({wl for _, wl, _ in plan})
         stats = sorted({stat for _, _, stat in plan})
-        per_wl = values if isinstance(values, dict) else dict.fromkeys(wls, values)
-        data = np.full((len(lat), len(lon), len(wls), len(stats)), np.nan, dtype="float32")
-        for k, wl in enumerate(wls):
-            data[0, 0, k, :] = per_wl[wl]
+        shape = (len(lat), len(lon), len(wls), len(stats))
+        if np.ndim(values) == 2:
+            data = np.broadcast_to(np.asarray(values, "float32")[:, :, None, None], shape).copy()
+        else:
+            per_wl = values if isinstance(values, dict) else dict.fromkeys(wls, values)
+            data = np.full(shape, np.nan, dtype="float32")
+            for i, j in land:
+                for k, wl in enumerate(wls):
+                    data[i, j, k, :] = per_wl.get(wl, np.nan)
         ds = xr.Dataset(
             {stores.value_var(slug): (("lat", "lon", "wl", "stat"), data)},
             coords={"lat": list(lat), "lon": list(lon), "wl": wls, "stat": stats},
@@ -59,12 +93,10 @@ def fake_store(monkeypatch) -> Callable[..., xr.Dataset]:
 
 @pytest.fixture
 def live_export(tmp_path, monkeypatch) -> Callable[[str, Iterable], Path]:
-    """Point `livemaps` at `tmp_path`, and return a writer for minimal live `.geojsonld` exports.
+    """Point `livemaps` at `tmp_path` (on request alone) and return a writer for live exports.
 
-    Requesting the fixture is enough to redirect the lookup — a test for the missing-export path
-    takes it without calling it. Each cell is given as `(lat, lon, properties)` and gets the 0.2°
-    square ring the real exports carry, since `livemaps` recovers a cell's index from its
-    polygon's bounding-box centre.
+    Each cell is `(lat, lon, properties)`, written with the 0.2° ring the real exports carry, since
+    `livemaps` recovers a cell's index from its polygon's centre.
     """
     monkeypatch.setattr(livemaps, "LIVE_MAPS_DIR", tmp_path)
 
@@ -72,76 +104,88 @@ def live_export(tmp_path, monkeypatch) -> Callable[[str, Iterable], Path]:
         path = tmp_path / f"{live_id}.geojsonld"
         with path.open("w") as fh:
             for lat, lon, props in cells:
-                ring = [
-                    [lon - 0.1, lat + 0.1],
-                    [lon - 0.1, lat - 0.1],
-                    [lon + 0.1, lat - 0.1],
-                    [lon + 0.1, lat + 0.1],
-                    [lon - 0.1, lat + 0.1],
-                ]
-                fh.write(
-                    json.dumps(
-                        {
-                            "type": "Feature",
-                            "properties": props,
-                            "geometry": {"type": "Polygon", "coordinates": [ring]},
-                        }
-                    )
-                    + "\n"
-                )
+                w, e, s, n = lon - 0.1, lon + 0.1, lat - 0.1, lat + 0.1
+                ring = [[w, n], [w, s], [e, s], [e, n], [w, n]]
+                geometry = {"type": "Polygon", "coordinates": [ring]}
+                fh.write(json.dumps({"type": "Feature", "properties": props, "geometry": geometry}))
+                fh.write("\n")
         return path
 
     return write
 
 
 @pytest.fixture
-def fake_era5(tmp_path, monkeypatch) -> Callable[..., xr.Dataset]:
-    """Write a 2x2 ERA5 netCDF at the global origin and point the reader at it.
+def fake_era5(tmp_path, monkeypatch) -> Callable[..., Path]:
+    """Write a small ERA5 netCDF for `slug` and point `era5` at it (`ERA5_DIR` and `SHAPE`).
 
-    Only cell (1, 1) carries a value — see ERA5_FAKE_LAT/LON above for why the anchor matters.
-    Whichever grid is being compared against it, the cells under test must be ones whose
-    `parent_index` lands on (1, 1); every other cell is a deliberate no-data case.
-
-    `variables` selects the naming scheme: the 4-name default is the heat files, and the water
-    files use the `perc_5`/`perc_50` spelling instead.
-
-    One report field is meaningless against a fake this small and must not be asserted on:
-    longitude is periodic, so `parent_index` wraps every one of the real grid's columns into the
-    fake's two and about half of them find the populated column. `era5_only` therefore counts cells
-    that exist only because the fake is 2 columns wide. Latitude returns -1 off the grid rather
-    than wrapping, so `both` and the ours-only count are the ones worth pinning.
+    `values` is `{warming_level: number}` written at cell (1, 1) only, or anything broadcastable to
+    `(lat, lon)`, written at both levels. `variables` names the stat variables, which all hold
+    `values`; a `{name: offset}` dict shifts each one so the stats can be told apart.
     """
 
-    def make(
-        slug: str,
-        values: dict[float, float],
-        variables=("mean", "perc05", "perc50", "perc95"),
-    ) -> xr.Dataset:
-        lat, lon = list(ERA5_FAKE_LAT), list(ERA5_FAKE_LON)
-        arrays = {}
-        for name in variables:
-            a = np.full((len(ERA5_WARMING_LEVELS), len(lat), len(lon)), np.nan, dtype="float32")
-            for k, wl in enumerate(ERA5_WARMING_LEVELS):
-                a[k, 1, 1] = values[wl]
-            arrays[name] = (("wl", "latitude", "longitude"), a)
+    def make(slug: str, values, *, variables=HEAT_VARS, lat=ERA5_LAT, lon=ERA5_LON) -> Path:
+        offsets = variables if isinstance(variables, dict) else dict.fromkeys(variables, 0.0)
+        shape = (len(lat), len(lon))
+        layers = []
+        for wl in ERA5_WARMING_LEVELS:
+            if isinstance(values, dict):
+                layer = np.full(shape, np.nan, dtype="float32")
+                layer[1, 1] = values[wl]
+            else:
+                layer = np.broadcast_to(np.asarray(values, dtype="float32"), shape)
+            layers.append(layer)
+        base = np.stack(layers)
         ds = xr.Dataset(
-            arrays, coords={"wl": list(ERA5_WARMING_LEVELS), "latitude": lat, "longitude": lon}
+            {name: (("wl", "latitude", "longitude"), base + off) for name, off in offsets.items()},
+            coords={"wl": list(ERA5_WARMING_LEVELS), "latitude": list(lat), "longitude": list(lon)},
         )
         directory = tmp_path / "era5"
         directory.mkdir(exist_ok=True)
-        ds.to_netcdf(directory / f"era5_{era5.file_slug(slug)}_wls.nc")
+        path = directory / f"era5_{era5.file_slug(slug)}_wls.nc"
+        ds.to_netcdf(path)
         monkeypatch.setattr(era5, "ERA5_DIR", directory)
-        monkeypatch.setattr(era5, "SHAPE", (len(lat), len(lon)))
-        return ds
+        monkeypatch.setattr(era5, "SHAPE", shape)
+        return path
 
     return make
+
+
+COMPARISONS = {"diff": build_diff, "era5v3": build_era5_v3_diff, "era5v4": build_era5_v4_diff}
 
 
 @pytest.fixture
-def era5_props() -> Callable[..., dict]:
-    """Every property a two-level (ERA5) plan asks for, all at one value — six entries."""
+def compare(fake_store, live_export, fake_era5, monkeypatch, tmp_path):
+    """Run one comparison build with `ours` and `theirs` at `LAND`. Returns (features, n, coverage).
 
-    def make(ind, value: float) -> dict:
-        return {name: value for name, _, _ in property_plan(ind, ERA5_WARMING_LEVELS)}
+    `kind` is a `COMPARISONS` key: "diff" (v4 - v3), "era5v3" (v3 - ERA5) or "era5v4" (v4 - ERA5).
+    Values are a number or `{warming_level: number}`. `ours_only` adds an `OURS_ONLY` cell with no
+    reference value; `theirs=None` writes no reference at all.
+    """
 
-    return make
+    def per_wl(values, levels) -> dict[float, float]:
+        return values if isinstance(values, dict) else dict.fromkeys(levels, values)
+
+    def live_cells(ind, values, levels, cells):
+        by_wl = per_wl(values, levels)
+        props = {name: by_wl[wl] for name, wl, _ in property_plan(ind, levels)}
+        return [(lat, lon, props) for lat, lon in cells]
+
+    def run(kind: str, slug: str, ours, theirs, *, ours_only: bool = False, **kwargs):
+        ind = require(slug)
+        cells = [LAND, OURS_ONLY] if ours_only else [LAND]
+        if kind == "era5v3":
+            live_export(ind.live_id, live_cells(ind, ours, ERA5_WARMING_LEVELS, cells))
+        else:
+            fake_store(slug, ours, land=((0, 0), (0, 1)) if ours_only else ((0, 0),))
+
+        if theirs is None:
+            monkeypatch.setattr(era5, "ERA5_DIR", tmp_path / "no-era5-here")
+        elif kind == "diff":
+            live_export(ind.live_id, live_cells(ind, theirs, WARMING_LEVELS, [LAND]))
+        else:
+            fake_era5(slug, per_wl(theirs, ERA5_WARMING_LEVELS))
+
+        path, n, coverage = COMPARISONS[kind](slug, tmp_path / "out.geojsonld", **kwargs)
+        return read_features(path), n, coverage
+
+    return run

@@ -2,8 +2,6 @@
 
 Pipeline (see docs/hi-res-map-pipeline.md):
     Zarr (warming levels) -> GeoJSON (.geojsonld) -> Mapbox tileset/style
-
-This package is the build pipeline. The `dev/` subpackage holds throwaway inspection tools.
 """
 
 __version__ = "0.1.0"

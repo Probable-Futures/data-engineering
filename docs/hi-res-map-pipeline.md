@@ -1,353 +1,419 @@
-# `hires-maps` + `vector-tiles` — the hi-res map pipeline
+# The hi-res map pipeline — `hires-maps` + `vector-tiles`
 
-**Reference for how the 0.1° data becomes a web map, and the rules that shape it.** It covers why a
-denser grid breaks low-zoom tiles, the constraints you may not break, the three-rung resolution
-pyramid we ship, and how to build and publish. It describes only what is true now — for why the
-shape is what it is, and what is still open, see
+How the 0.1° downscaled data, the live 0.2° maps and the ERA5 observations become Mapbox tilesets:
+the tiling constraints, the resolution pyramid, and what each build computes. The input data is
+described in [`downscaled-data.md`](downscaled-data.md), every command is in
+[`commands.md`](commands.md), and the reasons behind the choices — plus what is still open — are in
 [`decisions-and-status.md`](decisions-and-status.md).
-
-The data this consumes is described in [`downscaled-data.md`](downscaled-data.md).
 
 ## Contents
 
 - [Vocabulary](#vocabulary)
-- [How vector tiles work, and the limit that bites](#how-vector-tiles-work-and-the-limit-that-bites)
 - [Hard constraints](#hard-constraints)
 - [Why low zoom overflows](#why-low-zoom-overflows)
 - [The resolution pyramid](#the-resolution-pyramid)
 - [Building the map data](#building-the-map-data)
+- [Comparison maps: two different questions](#comparison-maps-two-different-questions)
+- [ERA5 maps](#era5-maps)
+- [Things that look like bugs but are not](#things-that-look-like-bugs-but-are-not)
 - [Publishing to Mapbox](#publishing-to-mapbox)
 - [Viewing and comparing](#viewing-and-comparing)
-- [Comparison maps: two different questions](#comparison-maps-two-different-questions)
-- [The database writer](#the-database-writer)
 
 ## Vocabulary
 
-| Word | What it means |
+| Term | Meaning |
 |---|---|
-| **cell** | One little square on the map, holding one number (e.g. "34 days above 35 °C"). |
-| **resolution** | How big each square is. The source data is **0.1°**, about 11 km. |
-| **finer / coarser** | Smaller squares, more detail / bigger squares, less detail. "Coarsening" makes squares bigger. |
-| **tile** | The map is delivered as a grid of small squares called tiles. Each tile carries every cell inside its area. |
-| **zoom level** | How far in you are: **z0** is the whole world, **z5** is zoomed in. Each step doubles the detail. |
-| **rung** | One complete copy of the map at one resolution, e.g. "the 0.2° rung". |
-| **pyramid / ladder** | The full set of rungs stacked by zoom — coarse when zoomed out, fine when zoomed in. |
-| **aggregate / coarsen** | Combine several small cells into one bigger cell by averaging their values. |
-
-## How vector tiles work, and the limit that bites
-
-A web map is not one giant image. It is a **pyramid of 512×512 tiles**. The whole world fits in one
-tile at z0, and each zoom step splits every tile into four:
-
-| Zoom | Tiles across the world | Degrees of longitude per tile (at the equator) |
-|---|---|---|
-| 0 | 1 × 1 = 1 | 360° |
-| 2 | 4 × 4 = 16 | 90° |
-| 3 | 8 × 8 = 64 | 45° |
-| 4 | 16 × 16 = 256 | 22.5° |
-| 5 | 32 × 32 = 1024 | 11.25° |
-
-**The number of tiles at a zoom level is fixed by the zoom, not by our data.** Zooming in does not
-cram more data into a tile — it gives you *more tiles, each covering a smaller area*. So finer data
-does not add tiles; it adds **more features inside each low-zoom tile**.
-
-**Vector tiles** carry real geometry. Our climate grid is a set of small square polygons, one per
-cell, each holding the climate values (`data_1c_mid`, `data_2c_mid`, …) as properties.
-
-### The size limit
-
-Mapbox Tiling Service (MTS) enforces a **maximum size per layer, per tile**:
-
-| Limit | Value |
-|---|---|
-| Default | 1250 KB |
-| Absolute maximum | **2500 KB** — every one of our recipes already uses this |
-
-If a layer's data in a tile exceeds the limit, **MTS silently drops features** to make it fit and
-emits a **`W201` warning** in the publish job report. That warning carries a `capped_list` naming
-exactly which layer, which zoom levels and which tiles were too big, plus the `layer_size` that
-*would* have been needed. It is the primary diagnostic for this whole class of problem.
-
-Because a low-zoom tile covers a huge area, it must hold *every* cell in that area. That is where a
-4× denser grid hits the wall.
+| **v3** | the maps live on probablefutures.org today, on a 0.2° (~22 km) grid |
+| **v4** | the new downscaled data, on a 0.1° (~11 km) grid |
+| **ERA5** | reanalysis — gridded observations at 0.25°, the yardstick v3 and v4 are judged against |
+| **rung** | one complete copy of a map at one cell size, published as its own tileset over a band of zooms |
+| **pyramid** | all the rungs of one map — coarse cells when zoomed out, fine cells when zoomed in |
+| **variant** | which map family a build belongs to (`hires`, `diff`, `era5`, …); the infix in every file and tileset id. All seven are listed in [`commands.md`](commands.md#the-seven-map-families). |
 
 ## Hard constraints
 
 > **These four are not tuning knobs. Changing one either costs money or silently breaks the map.**
 >
-> 1. **`maxzoom` must stay ≤ 5.** Under Mapbox's legacy pricing, tilesets with **`maxzoom < 6` are
->    free**. Raising the recipe `maxzoom` to 6 or above can quietly start billing the account. This
->    is why every production recipe pins `maxzoom: 5`, and the hi-res pyramid must fit entirely
->    inside it. **Do not raise it.**
+> 1. **`maxzoom` must stay ≤ 5.** Under Mapbox's legacy pricing, tilesets with `maxzoom < 6` are
+>    free; raising it can quietly start billing the account. Every recipe pins `maxzoom: 5`.
 > 2. **`layer_size` is already maxed.** 2500 KB is the absolute MTS ceiling and every layer already
->    sits there. There is no byte-budget lever left to pull — the only remaining fix for an
->    overflowing tile is **fewer features**.
+>    uses it. The only remaining fix for an overflowing tile is **fewer features**.
 > 3. **Read the `W201 capped_list`; do not guess the cutover zoom.** Per-layer counts are much lower
->    than whole-tile arithmetic suggests, because our layers are already narrow latitude bands. Any
->    claim about which zoom overflows must come from an actual publish job report.
-> 4. **Publish under a new id namespace.** Hi-res and comparison tilesets/styles get their own ids
->    on the same `probablefutures` Mapbox account, so production tilesets are never overwritten.
+>    than whole-tile arithmetic suggests, because the layers are already latitude bands. Any claim
+>    about which zoom overflows must come from a publish job report.
+> 4. **Publish under a new id namespace.** Every variant gets its own tileset and style ids on the
+>    same `probablefutures` account, so production tilesets are never overwritten.
 
-**Why `maxzoom: 5` still gives a usable map:** clients **overzoom**, scaling z5 tiles for deeper
-zoom levels, and our square grid cells scale perfectly. `maxzoom` limits what is *generated*, not
-what a user can zoom to.
+`maxzoom: 5` still gives a usable map because clients **overzoom** — they scale z5 tiles for deeper
+zooms, and square grid cells scale perfectly. `maxzoom` limits what is generated, not how far a
+user can zoom.
 
-### The production recipes we work from
-
-Every layer in `templates/east.recipe.json`, `west.recipe.json` and `world.recipe.json` — **25
-layers**, 17 + 7 + 1 — is configured identically:
-
-| Setting | Value | Meaning |
-|---|---|---|
-| `minzoom` | **2** | Lowest zoom generated (production never served z0–1) |
-| `maxzoom` | **5** | Highest zoom generated; deeper zooms overzoom |
-| `tiles.layer_size` | **2500** | Already the absolute maximum |
-
-The layers are also already **latitude bands** — each region (`region_eu_af_6`, …) has a bbox
-covering a slice of latitude, which by itself keeps low-zoom tiles smaller than a global layer
-would be.
-
-The hi-res pyramid extends down to **`minzoom: 0`** so the map works at every zoom
-(see [Decisions](decisions-and-status.md#serve-every-zoom-z0-to-z5)).
+The production recipes (`templates/east.recipe.json`, `west.recipe.json`, `world.recipe.json`; 25
+layers, 17 + 7 + 1) all use `minzoom: 2`, `maxzoom: 5`, `tiles.layer_size: 2500`. Each layer is a
+regional latitude band (`region_eu_af_6`, …), which already keeps low-zoom tiles smaller than a
+global layer would be. Production has never served z0–1, and the app's `MIN_ZOOM` (`mapConsts.ts`)
+is 2.2.
 
 ## Why low zoom overflows
 
-A tile at zoom `z` spans `360 / 2^z` degrees of longitude. Worst-case 0.1° cells packed into one
-tile near the equator:
+A web map is a pyramid of 512×512 vector tiles: one tile covers the world at z0, and each zoom step
+splits every tile into four, so a tile at zoom `z` spans `360 / 2^z` degrees of longitude. The
+number of tiles is fixed by the zoom, not by the data — finer data does not add tiles, it adds
+**features inside each tile**, and a low-zoom tile must carry every cell in its area. Each cell is
+a square polygon carrying its values as properties (`data_1c_mid`, …).
+
+MTS caps each layer in each tile at `layer_size` (default 1250 KB, maximum 2500 KB). Over the cap it
+**silently drops features** and records a **`W201`** warning in the publish job report. The
+warning's `capped_list` names the layer, the zooms and the tiles that overflowed, plus the
+`layer_size` that would have been needed — the primary diagnostic for this whole class of problem.
+
+Worst-case 0.1° cells in one tile near the equator, order of magnitude only (see constraint 3):
 
 | Zoom | Max 0.1° cells / tile | Fits a 2500 KB layer? (~80–150 B/feature) |
 |---|---|---|
 | 3 | ~200,000 | **No** — roughly 10× over |
-| 4 | ~50,000 | Borderline / over, even split in half |
-| 5 | ~12,600 | Yes, comfortably |
-| 6 | ~3,200 | Yes, trivially |
+| 4 | ~50,000 | borderline |
+| 5 | ~12,600 | yes, comfortably |
 
-Order of magnitude only — see constraint 3 above. The measured picture from the first hi-res
-publish agrees with it: with the production recipe at native 0.1°, the `W201` report dropped
-features **only at z2 and z3**; z4 and z5 were clean. Most overflowing tiles needed ~2500–3300 KB
-against the 2500 KB limit, and the worst (the Asia tile `2/3/3`) needed 8183 KB. Coarsening 2×2
-blocks into one cell cuts the feature count 4×, which clears even that tile (8183 → ~2050).
-
-For `days-above-35c` the jump is from **~425K features on the live 0.2° grid to ~2.21 M on the
-0.1° grid** (measured 2,212,863).
-
-### The synthetic stress test that proved it
-
-Before real hi-res data existed, the failure was reproduced with fabricated data — the live 0.2°
-`40105.geojsonld` with every square split into four 0.1° squares carrying the same value, giving
-~1.7 M features (~830 MB). Three files still in the repo do this:
-
-| File | Role |
-|---|---|
-| `vector-tiles/scripts/generate_hires_test.py` | subdivides the live grid into the synthetic 0.1° file |
-| `vector-tiles/scripts/upload_hires_test.ts` | uploads it, splitting each layer's bbox in half by latitude into `_a`/`_b` sub-layers |
-| `vector-tiles/templates/test-40105-style.json` | a Mapbox GL style pointing at the three test tilesets, for visual inspection |
-
-**The result is the decisive evidence.** Low zoom was corrupted *even with every size-saving lever
-already applied* — maximum `layer_size`, regional latitude bands, **and** the extra `_a`/`_b`
-split. If a denser grid still overflows after all that, the only remaining fix is **fewer features
-at those zooms**, which means aggregation.
-
-> **Note:** that feature count belongs to the synthetic file alone — it is exactly 425K × 4. The
-> real land grid is denser, at ~2.21 M, because the synthetic file inherits the live grid's coarser
-> land mask. Do not read the two numbers as versions of the same measurement.
+Measured on the first native 0.1° publish with the production recipe: `W201` dropped features
+**only at z2 and z3**; z4–5 were clean. Most overflowing tiles needed ~2500–3300 KB, and the worst
+(the Asia tile `2/3/3`) needed **8183 KB**. Coarsening 2×2 blocks cuts the feature count 4×, which
+clears even that tile (8183 → ~2050 KB). For `days-above-35c` the jump is from ~425K features on
+the live 0.2° grid to **2,212,863** on the 0.1° grid. A synthetic 4× split of the live grid
+reproduced the overflow even with an extra latitude split on top of the regional bands (see git
+history), which is why the fix is fewer features rather than more layers.
 
 ## The resolution pyramid
 
-The fix is to **show fewer, bigger squares when zoomed out**. At z4 a 0.1° cell is already only
-about 2 px, and at z0 it is a small fraction of one — invisible detail carrying many times more
-data than the tile can hold. Replacing a block of cells with one cell holding their average looks
-identical to the eye and weighs a fraction as much. The rule of thumb behind every rung boundary: a
-cell should be at least ~1 pixel; anything finer is wasted bytes.
+The fix is to **show fewer, bigger squares when zoomed out**. At z4 a 0.1° cell is about 2 px, and
+at z0 it is a fraction of one — invisible detail carrying many times what the tile can hold. The
+rule of thumb behind every rung boundary: a cell should be at least ~1 pixel.
 
-```text
-Original 0.1° cells            Becomes one 0.2° cell
-┌──────┬──────┐
-│  12  │  14  │
-├──────┼──────┤   average →    ┌─────────────┐
-│  13  │  13  │                │     13      │
-└──────┴──────┘                └─────────────┘
-4 cells, 4 numbers              1 cell, 1 number  (4× less data)
-```
+Each coarse rung is an N×N block average of the **native** grid
+([`aggregation.py`](../hires-maps/src/hires_maps/aggregation.py)), so the squares nest exactly:
 
-An 8×8 block gives a 0.8° cell — 64× less data. The code is
-[`hires-maps/src/hires_maps/aggregation.py`](../hires-maps/src/hires_maps/aggregation.py).
+- **Ocean cells are skipped, not counted as zero.** A 2×2 block with two land cells averages only
+  those two, so coastlines are not dragged toward zero; an all-ocean block stays blank.
+- **The mean is area-weighted by `cos(latitude)`**, so small polar cells do not distort it. Every
+  property is averaged this way, including `low` and `high`.
 
-Two details it handles carefully:
+### Rungs per variant
 
-- **Ocean cells are skipped, not counted as zero.** The data is land-only, so many cells are blank.
-  A 2×2 block with two land cells averages **only those two**; otherwise coastlines would be dragged
-  toward zero. All four blank → the big cell stays blank.
-- **Cells near the poles count for less.** A square near the pole covers far less ground than one at
-  the equator, so the average weights each cell by `cos(latitude)`. A plain mean would let tiny
-  polar squares distort the result. Every property is averaged this way, including the low/high
-  uncertainty band.
+| Variants | Native grid | Rungs: suffix, cell size, zooms |
+|---|---|---|
+| `hires`, `diff`, `era5v4`, `abs` | 0.1° | `""` 0.1° z4–5 · `-p02` 0.2° z2–3 · `-p08` 0.8° z0–1 |
+| `era5` | 0.25° | `""` 0.25° z2–5 (single rung) |
+| `era5v3`, `v3abs` | 0.2° | `""` 0.2° z2–5 (single rung) |
 
-Each rung is a block average of the **native** grid, so the squares nest and line up exactly.
+For `days-above-35c` the three 0.1° rungs hold **2,212,863 / 563,055 / 38,187** features; the
+zoomed-out rung is 58× smaller than native. File names follow the suffix:
+`40105-hires.geojsonld`, `40105-hires-p02.geojsonld`, `40105-hires-p08.geojsonld`.
 
-### The three rungs
+**Why the coarser grids need no pyramid.** The pyramid answers feature density, nothing else. The
+0.2° grid (~425K cells) is what production has always served at z2–5 as one tileset; its worst z2
+tile is estimated at ~2044 KB. ERA5's 593K features are 3.7× sparser than the 2.21M on 0.1°, putting
+its worst z2 tile at an estimated ~1665 KB — conservative, since the layers are latitude bands and
+ERA5 features carry 6 properties against 18. `era5v4` sits on the 0.1° grid (~1.54M features) and
+lands back near the 8183 KB worst case, so it takes the full pyramid. Single rungs start at z2 like
+production; only the 0.1° pyramids reach down to z0
+([why](decisions-and-status.md#serve-every-zoom-z0-to-z5), and why there is
+[no 0.4° rung](decisions-and-status.md#no-04-rung-the-coarsest-rung-starts-at-z0)).
 
-| Rung | Cell size | Made by | Zoom band | Features for `days-above-35c` |
-|---|---|---|---|---|
-| native | 0.1° | the source data itself | z4–z5 | 2,212,863 |
-| `p02` | 0.2° | averaging 2×2 blocks | z2–z3 | 563,055 |
-| `p08` | 0.8° | averaging 8×8 blocks | z0–z1 | 38,187 |
-
-The zoom bands are disjoint and together cover z0–z5. The executable version of this table is
-`HIRES_RUNGS` in [`vector-tiles/hires.ts`](../vector-tiles/hires.ts); the build side is
-`PYRAMID_FACTORS` in `hires_maps/cli.py`. There is deliberately **no 0.4° rung** — see
-[Decisions](decisions-and-status.md#no-04-rung-the-coarsest-rung-starts-at-z0).
-
-The zoomed-out rung is **58× smaller** than the native one, which is exactly why it fits.
-
-`p02` and `p08` are the file-name tags: `40105-hires.geojsonld`, `40105-hires-p02.geojsonld`,
-`40105-hires-p08.geojsonld`.
+The executable version of this table is `HIRES_RUNGS` and `VARIANTS` in
+[`vector-tiles/hires.ts`](../vector-tiles/hires.ts); the build side is `PYRAMID_FACTORS` (1, 2, 8)
+in `hires_maps/cli.py`.
 
 ### How the map picks a rung
 
-Each rung is uploaded as its own tileset, pinned to its own zoom band. Crucially **all rungs use the
-same internal layer names**, so the style does not need to know the pyramid exists: it composites
-every rung tileset and asks for "the climate layer", and Mapbox serves whichever rung owns the
-current zoom. As you zoom in the map silently swaps chunky 0.8° squares → 0.2° squares →
-full-detail 0.1° squares, and you only ever see the sharpest version your screen can resolve.
-
-> **Note:** the app's own `MIN_ZOOM` (in `mapConsts.ts`) is currently **2.2**, so it will not
-> request the z0/z1 tiles until that is lowered. The rungs are built anyway, for full zoomability
-> in embeds and downloads.
+Each rung is uploaded as its own tileset pinned to its own zoom band, and **every rung uses the same
+internal layer names**. The style composites every rung tileset and asks for "the climate layer";
+Mapbox serves whichever rung owns the current zoom. Zooming in swaps 0.8° squares → 0.2° → 0.1°
+without the style knowing the pyramid exists.
 
 ## Building the map data
 
-The build goes **straight from Zarr to GeoJSON** — no netCDF step, and no database on the way to the
+The build goes **straight from Zarr to GeoJSON** — no netCDF step and no database on the way to the
 map:
 
 ```text
-Zarr (warming levels)
-   → hires-maps (Python)  → GeoJSON (.geojsonld)  → vector-tiles uploader
-      → Mapbox tileset + style  → MapBuilder / CompareMaps
+Zarr / live .geojsonld / ERA5 netCDF → hires-maps → .geojsonld → vector-tiles → Mapbox tileset + style
 ```
 
-A map only needs square polygons plus the warming-level values, and the Zarr already holds exactly
-that, so writing the GeoJSON directly skips two hops (the netCDF import and the PostGIS round-trip
-via `ogr2ogr`). The consequence that matters for sequencing: **the database is no longer on the
-critical path for drawing maps.** It is still needed for the app's other features — click-a-point
-popups, CSV downloads, the public data API — but not for tiles.
+The database is off the critical path for tiles. It is still needed for the app's other features —
+click-a-point popups, CSV downloads, the public data API — which is Phase 3
+([status](decisions-and-status.md#status)).
 
-```bash
-cd hires-maps
-hires-maps build   days-above-35c     # native 0.1° only
-hires-maps pyramid days-above-35c     # all three rungs
-hires-maps build-all --pyramid        # every registered indicator
-```
+For every land cell a build writes one feature:
 
-Output lands in `data/mapbox/mts/`, the folder the uploader reads. Full command reference:
-`hires-maps --help` and [`../hires-maps/README.md`](../hires-maps/README.md).
+- **geometry** — a square of ± half the rung's cell size around the cell centre.
+- **properties** — the 18 names the live maps and styles already use, `data_{baseline,1c,1_5c,2c,
+  2_5c,3c}_{low,mid,high}`, from warming levels `0.5, 1.0, 1.5, 2.0, 2.5, 3.0` (the same mapping the
+  database views apply). `low` = `p5`, `high` = `p95`, `mid` = `mean` or `p50` per indicator. ERA5
+  builds carry only the first two levels, so six properties.
+- Ocean and no-data cells are skipped; a cell that is NaN at only some levels gets `null` there,
+  **never 0**.
+- Values carry exactly the precision of the live importer's `stat_fmt`
+  (`netcdfs/import/helpers.py`), re-implemented in `hires_maps/formatting.py`: **integers truncated
+  toward zero** for °C / days / mm / %, one decimal for the z-score map. Truncation is parity, not
+  cosmetics — 34.9 °C is published as 34 today, so rounding would make every popup and CSV disagree
+  with the live maps by up to a unit. Comparison maps are the exception (see below).
 
-For every land cell the builder writes one feature:
+Because format, property names and output path match what the existing tooling expects, the
+`vector-tiles` uploader and the map styles need no changes.
 
-- **geometry** — a square of ±half a grid step around the cell centre: ±0.05° native, ±0.1° at
-  `p02`, ±0.4° at `p08`.
-- **properties** — the same 18 names the live maps and styles already use:
-  `data_baseline_{low,mid,high}`, `data_1c_*`, `data_1_5c_*`, `data_2c_*`, `data_2_5c_*`,
-  `data_3c_*`. The warming level → prefix mapping is `0.5→baseline, 1.0→1c, 1.5→1_5c, 2.0→2c,
-  2.5→2_5c, 3.0→3c`, the same one the current database views apply. `low` = `p5`, `high` = `p95`,
-  `mid` = `mean` or `p50` per indicator.
-- Ocean and no-data cells are skipped; a cell that is NaN at only some warming levels gets `null`
-  there, **never 0**.
-- Values carry exactly the precision the live importer's `stat_fmt` produces — **integers truncated
-  toward zero** for °C / days / mm / %, one decimal for the z-score map. Truncation is deliberate
-  parity, not cosmetics: every published map holds truncated integers, so rounding here would make
-  the new tiles disagree with the old by up to a whole unit in every popup and CSV. The rule lives
-  in `hires_maps/formatting.py`.
+### Stage order
 
-Because the format, the property names and the output path all match what the existing tooling
-expects, **the `vector-tiles` uploader and the map styles need no changes.**
+Each builder runs the stages in [`geojson/stages.py`](../hires-maps/src/hires_maps/geojson/stages.py)
+in its own order:
+
+| Builder | Order |
+|---|---|
+| `build` (`hires`; `abs` skips the change) | transform → coarsen → land mask → change |
+| `build_diff` (`diff`) | transform → change → subtract live → coarsen → land mask |
+| `build_era5_map` (`era5`) | mask only — no transform, no change |
+| `build_era5_v4_diff` (`era5v4`) | subtract ERA5 → coarsen → land mask |
+| `build_era5_v3_diff` (`era5v3`) | `from_change` → subtract ERA5 → land mask |
+| `build_v3_absolute` (`v3abs`) | `from_change` → land mask |
+
+- **The transform runs before coarsening**, so coarse rungs average in the published unit. That
+  matters for water balance, whose percentile → z mapping is curved.
+- **`build` takes the land mask before the change**, because the zeroed baseline is finite and
+  would make every ocean cell look like land. (Change before or after coarsening is immaterial:
+  both are linear, and the stores carry the same land mask at every level.)
+- **`build_diff` must join the live map at native resolution.** `livemaps.parent_index` is exact
+  integer-tenths arithmetic pinned to the live centres (89.8, 89.6, …), but block means at factor 2
+  sit on half-tenths (89.95, 89.75, …) that `np.rint` rounds half-to-even (89.95 → 900 but
+  89.75 → 898). Coarsening first would silently shift the parent map.
+- **`build_diff` must mask after subtracting.** Its mask means "both halves have a value", which
+  only exists once `new − live` has propagated NaN; masking on the new side alone would emit ~858K
+  coastal cells whose value came from a NaN.
+
+### Change maps and unit conversions
+
+Not every store is in the form its live map publishes. The registry (`indicators.py`) records it:
+
+| Live id | Map | What the builder does |
+|---|---|---|
+| 40601, 40613, 40614, 40616, 40704 | precipitation, snowy days, wildfire danger days | emit `value(wl) − value(0.5)` |
+| 40703 | water balance | percentile → SPEI z-score, **then** the change |
+| 40701, 40702 | drought | ×100 |
+| all others | heat, day counts | absolute values, unchanged |
+
+- **The change is derived, not read from the store's `diff_*` variable**
+  ([why](decisions-and-status.md#change-maps-derive-the-change-rather-than-reading-diff_);
+  equivalence is in [Verified results](decisions-and-status.md#verified-results)).
+- **The baseline slot differs from live.** The hi-res `build` zeroes `data_baseline_*` on change
+  maps (`stages.to_change(zero_baseline=True)`). The live exports do not: they carry the
+  **absolute** baseline in the 0.5 °C slot (40601: median `data_baseline_mid` 727 mm beside a
+  median `data_1c_mid` of +12 mm), because the zeroing view in `netcdfs/import/util/temp.sql` is
+  commented out of `geojson/Makefile`. It only shows in popups and CSVs — the app never paints the
+  baseline layer of a change map (picking 0.5 °C jumps to 1.0 °C). Which one is wanted is an
+  [open question](decisions-and-status.md#open-questions).
+- **`pct100`.** The drought stores hold a 0–1 fraction although their metadata says
+  `units: percent`: their baselines land on 0.31 and 0.045, exactly the fractions the live
+  definitions predict (share of months with SPEI-12 below −0.5 and −1.6), and they cap at 1.0.
+- **`percentile_to_z`.** The water-balance store holds a percentile of the fitted distribution; the
+  live map is an SPEI z-score, which is the standard-normal quantile of that percentile, so
+  `z = Φ⁻¹(p / 100)`. Carlos confirmed the forward direction is `NormalDist().cdf(z) * 100`, so this
+  is its exact inverse; the baseline converts to a land-mean z of +0.03, as it must. Only
+  percentiles of exactly 0 (or 100), where Φ⁻¹ is infinite, are clamped to ±`Z_LIMIT` = 6.0 —
+  3,800 of 79,669,080 finite values on the full grid, 3,582 in the 18 slices a build reads; the
+  build logs the count. Everything else, down to a percentile of 0.00023 (z = −4.6), converts
+  exactly: the tail is real, and a percentile floor (e.g. at the 0.05th) would collapse 522,057 of
+  those values onto one number.
+
+### Change maps republished as absolute
+
+A change map cannot sit beside an ERA5 map, which is absolute. So the `is_change` indicators can be
+rebuilt as absolute maps from either side; every other indicator is absolute already and both
+commands refuse it.
+
+- **`abs`** — v4 at 0.1°, three rungs. The store is already absolute, so the build skips the change.
+- **`v3abs`** — the live map at 0.2°, one rung. `stages.from_change` adds the export's absolute
+  baseline back: `absolute(wl) = data_baseline_* + data_{wl}_*`. The same sum exists in SQL
+  (`pf_private.aggregate_pf_statistics_change_to_absolute` in `temp.sql`, wired through the
+  commented-out `EXPORT_QUERY_WITH_ABSOLUTE_VALUES_FOR_CHANGE_MAPS` in `geojson/Makefile`) for when
+  the values need to land in the database.
+
+Seven indicators qualify: 40601, 40607 (v3 only), 40613, 40614, 40616, 40703 and 40704. **40612**
+cannot: its export ships `data_baseline_mid` as null on every feature, and it is a return-period
+ratio whose baseline is 1× by definition. **40703** is the quiet case: SPEI is normalised to the
+baseline period, so its live baseline is ~0 everywhere (median 0.0, range −0.2…0.3) and the
+republish lands within one legend bin of the change map.
+
+**These need absolute stops.** The live `map.stops` are change scales (40601: −100…+100 mm) and
+every absolute precipitation total exceeds the top one, so on the old ramp the whole map is one
+colour. Each dataset carries an `absoluteMap` in `configs.ts` — stops at roughly the 14th–86th
+percentiles of the combined v3 + ERA5 land distribution, except 40614, which uses thresholds (any
+snow, a week, a month, a season) because most land has zero snowy days — and `create-tilesets`
+refuses to publish without one.
+
+## Comparison maps: two different questions
+
+Because the grids differ by 4×, "how do the new maps differ from the live ones?" is really two
+questions. Separating resolution effects from data changes is the classic trap when comparing
+mismatched grids.
+
+**Detail diff — "what detail did we gain?"** For each new 0.1° cell,
+`new − the live 0.2° value covering it`, on the 0.1° grid. Highlights coastlines, mountains and
+cities where the finer grid changes the picture. Four new cells share one live parent, so
+0.2°-blocky structure at deep zoom is signal, not an artifact.
+
+**Model diff — "did the underlying model change?"** Aggregate the new data back to 0.2° and diff at
+matched resolution. Near zero everywhere means pure refinement; hotspots mean the values moved.
+
+The `diff` variant is the **detail diff**; the model diff is not built. A swipe comparison cannot
+show a systematic bias — two uniformly offset maps still look alike — which is what these maps are
+for.
+
+### Details that matter
+
+- **The live half is the published GeoJSON** in `data/mapbox/mts/old-geojson/`, read by
+  `livemaps.py`, so the comparison is against what users see. `-99999` (error) and `-88888` (barren
+  land) are sentinels, read as no-data.
+- **The grids are centre-aligned**: live cell *k* sits exactly on new index `2 + 2k` on both axes,
+  so the parent lookup is integer arithmetic with no interpolation. It is done in integer tenths of
+  a degree because floating point fails — `(89.8 − 89.7) / 0.2` is `0.49999999999999994`. The grids
+  are not nested, so a new cell at an odd index sits on a live boundary; the tie breaks upward
+  (south for latitude, east for longitude). A cell more than half a live cell outside the live grid
+  gets no parent, so the poles are null rather than extrapolated.
+- **Only cells where both halves have a value are compared**; the rest are `null`, never 0, or
+  every coastline would read as a disagreement. Each build prints the three counts **on the native
+  0.1° grid** even when writing a coarse rung (at factor 8 a block holding one comparable cell
+  would count as wholly comparable). For 40105: **1,354,932** comparable, **858,098** new-only,
+  **347,280** live-only — both fringes are coastline and island effects. A large live-only count is
+  the one that signals a problem.
+- **Change maps keep the v4 absolute baseline** (`zero_baseline=False`) to match the live exports, so
+  the baseline slot compares absolute with absolute and every other slot change with change.
+- **One decimal for every unit** (`DIFF_DECIMALS`), unlike the maps themselves. The live values are
+  already truncated, but a real +0.7 °C disagreement truncated again to 0 would make the map claim
+  agreement — the one thing a comparison map must never do.
+- **`low`/`mid`/`high` stop being an ordered range.** Each compares its own statistic, so `low` can
+  exceed `high` — a cell in India reads `low +2.0, mid −4.9, high −17.0`. The fill reads `mid`
+  only, but the app's popup renders the triplet as a "cooler / average / warmer year" range, which
+  is meaningless here.
+- **Output** goes to `data/mapbox/mts/diff-geojson/{id}-diff[-p02|-p08].geojsonld`, beside
+  `old-geojson/`. The folder name is the `subdir` of `VARIANTS` in `hires.ts` and must match
+  `_VARIANT_DIRS` in `hires_maps/geojson/output.py`. It is passed to the uploader separately from
+  the dataset id because that id becomes the Mapbox tileset source id, which cannot contain a slash.
+
+### The diverging ramp
+
+Every signed variant (`diff`, `era5v3`, `era5v4`) is styled with `diffMap` — `DIFF_COLORS` with a
+`DIFF_STOPS` family per unit, in `vector-tiles/configs.ts` — and `create-tilesets` refuses a dataset
+without one. Zero means "the two datasets agree", so the ramp is **diverging**, following
+matplotlib's `RdBu_r`: hue carries the sign (blue = first-named dataset lower, red = higher),
+saturation the magnitude. The palette follows four rules:
+
+1. **No hex may appear in any climate ramp**, so a comparison map is never mistakable for a climate
+   map at a glance.
+2. **Lightest in the middle, darkest at both ends**, so agreement is the reading the eye skips.
+3. **The neutral band must not resemble `#f5f5f5` or `#e6e6e6`.** `getFillColorExpresion` in
+   `utils.ts` reserves those for the `step` default (which catches null, outside-the-intersection
+   cells) and for barren land; *no data* must never look like *no difference*. That is why the
+   textbook `RdBu_r` centre `#f7f7f7` is not used.
+4. **Stops stay symmetric about zero**, or the eye reads a bias that is not there.
+
+## ERA5 maps
+
+ERA5 is **reanalysis**: real observations — stations, satellites, buoys — fed through a weather
+model to fill the gaps. v3 and v4 are both models, so comparing them shows only that they disagree;
+ERA5 is the one dataset here that can say which is closer to what happened. What the files contain
+is in [`downscaled-data.md`](downscaled-data.md#era5-files).
+
+| Variant | Value | Grid | Question |
+|---|---|---|---|
+| `era5` | ERA5's own values | 0.25° | what was observed |
+| `era5v3` | v3 − ERA5 | 0.2° | how wrong is the map we publish today |
+| `era5v4` | v4 − ERA5 | 0.1° | is the new data closer to reality |
+
+Positive (red) means **we** read higher than was observed — the same reading as `diff`, where red
+means the first-named dataset is higher. At the baseline (0.5 °C) the comparison is a straight model
+bias, modelled 1971–2000 against the observed equivalent, and is the headline; 1.0 °C is a softer
+check because the observed window is short.
+
+**The standalone map** applies no transform (every transform belongs to the drought and
+water-balance maps, which ERA5 lacks) and no change step, even for the change indicators
+([why](decisions-and-status.md#era5-stays-absolute)). It uses the live truncation rule, so its
+popups compare directly with published maps, and the dataset's normal `map` ramp — a change scale
+for the five change indicators, an [open question](decisions-and-status.md#for-the-team). It is
+**not land-masked**: it emits ERA5's finite mask as is, minus the duplicate +180° seam column. It
+is the place to catch reader bugs — a wrong longitude roll, a missed Kelvin conversion or the wrong
+percentile column is obvious on a standalone map and invisible inside a subtraction.
+
+**The comparisons** are built on the grid of the dataset being judged, with ERA5 looked up per cell
+([why](decisions-and-status.md#era5-comparisons-sit-on-the-grid-of-the-dataset-being-judged)):
+
+- **The lookup is exact.** 0.25° divides into neither 0.2° nor 0.1°, so `livemaps`' tenths do not
+  apply, but in units of 0.025° every grid is an integer lattice: ERA5 centres are multiples of 10
+  with boundaries at `10k ± 5` (odd), while every v4 centre (multiples of 4) and v3 centre
+  (`3592 + 8k`) is even. No target centre ever lands on an ERA5 boundary, so there are no ties;
+  `test_era5.py` asserts this on the real axes. Latitude is clipped at the poles (NaN, never a
+  borrowed edge value); longitude wraps, so 179.975° belongs to ERA5's 180.0° cell, the same column
+  as −180°.
+- **Both sides are absolute.** The v3 side runs `from_change` on the change maps; the v4 stores are
+  already absolute (40601's baseline median is 387 mm, not a delta), so the v4 side never runs
+  `to_change`. No unit transform is involved.
+- **One decimal on both**, for opposite reasons: v3 is already truncated, so truncating the
+  difference again would erase a real +0.7 bias; v4 is never truncated, so its sub-integer signal is
+  genuine.
+- **`era5v4` subtracts at native resolution and coarsens afterwards**, because
+  `coarsen(ours − ERA5)` area-weights all 3–4 ERA5 cells a 0.8° block spans, while
+  `coarsen(ours) − ERA5[parent(block centre)]` would pick one.
+- **Antarctica.** ERA5 stops at 64.25°S. v4 covers Antarctica, so `era5v4` loses **668,445 of
+  2,213,030 land cells (30.2%)**, all polar. v3 stops at 56.8°S, so ERA5 covers everything v3
+  publishes and `era5v3` loses only 813 cells, scattered between 51.6°N and 43.6°S — coastline and
+  small-island mask differences. Missing cells are not emitted; 0 would paint a continent as
+  agreement.
+- **The hole's edge happens to fall on a block boundary.** ERA5's last finite row puts the null
+  boundary at v4 row 1543, and 1544 = 8 × 193 = 2 × 772, so no 0.2° or 0.8° block is partly covered.
+  That is a property of today's data, not of the code: if ERA5's mask moved one row the edge would
+  straddle blocks, and the native-grid coverage counts would not reveal it.
+
+## Things that look like bugs but are not
+
+- **Antarctica is blank on every ERA5 map** — ERA5 has no data south of 64.25°S.
+- **ERA5 comparison blocks are unevenly sized.** 0.25 / 0.1 = 2.5, so ERA5 replicated onto 0.1°
+  gives blocks 2 or 3 cells per side, alternating; on 0.2° it is 1 or 2.
+- **ERA5 maps have only two warming levels**, because the observed record only reaches ~1.2 °C.
+  `data_1_5c_*` and up are absent, not null.
+- **The standalone ERA5 map has values over some ocean** — open Pacific but not open Atlantic, in
+  ~5° rectangles. That is ERA5's own finite mask.
+- **`era5_only` in an ERA5 comparison's build output is not a check.** ERA5 has values over water
+  where v3 and v4 have no land, so it runs to ~500K (v3) or millions (v4). Read `both` and the ours-only
+  count: `both` collapsing, or v3-only jumping from a few hundred into the tens of thousands, is
+  what a longitude-roll regression looks like.
+- **Every 40704 `diff` value is a whole number.** Its `mid` is `p50`, and the median of an integer
+  day count is an integer: 0 of 1,433,646 `p50` values in the store are fractional, against 94.5% of
+  the `mean` values. Its live export is also unusually sparse — 682,452 sentinel values, because
+  barren land has no fuel and is flagged rather than zeroed.
 
 ## Publishing to Mapbox
 
 ```bash
 cd vector-tiles
-export MAPBOX_ACCESS_TOKEN=...              # or put it in vector-tiles/.env
-npm run create-tilesets -- 40105 --hi-res   # 6 tilesets (east+west × 3 rungs), 1 style
-npm run create-tilesets -- 40105 --diff     # the comparison pyramid instead
+npm run create-tilesets -- 40105 --hi-res   # 6 tilesets (east + west × 3 rungs), 1 style
 ```
 
-The uploader uploads each rung's source, validates the recipe, creates and publishes the tilesets,
-and creates the style. `--hi-res` builds the pyramid; `--diff` publishes the comparison pyramid
-(`{id}-diff*.geojsonld`) with the diverging red/blue ramp instead of the climate ramp and implies
-`--hi-res`. The code is `vector-tiles/hires.ts` (rung config, `setRungLayers`, the composite URL)
-and `processHiResDataset` in `createTilesets.ts`.
+Each variant flag selects one entry of `VARIANTS` in [`hires.ts`](../vector-tiles/hires.ts): its
+rungs, its source subfolder and its palettes (`map`, `diffMap` or `absoluteMap`; the first one the
+dataset defines wins). For each rung the uploader uploads the source, validates the recipe, creates
+an east and a west tileset pinned to the
+rung's zoom band (`setRungLayers`), publishes them one at a time (back-to-back publishes trip
+Mapbox's 429 rate limit), then creates **one** style compositing every rung (`hiResCompositeUrl`).
+The code is `processHiResDataset` in `createTilesets.ts`. The dataset id stays the 5-digit
+production id (`tokenizeDatasetId` requires it) and the variant goes in the infix; the longest
+tileset id, `40105-era5v4-p08-east-v4`, is 24 characters against Mapbox's 32. Every flag is in
+[`commands.md`](commands.md#2-publishing--npm-run-create-tilesets).
 
 After publishing, **read the job report's `W201`** and expect no drops at any zoom. If z0 still
-overflows for a large landmass the report will say so, and the answer is a coarser 1.6° (`p16`)
-rung; if z0 is comfortable, z0–1 could merge onto a finer rung. Confirm from the report.
+overflows for a large landmass, the answer is a coarser 1.6° (`-p16`) rung; if z0 is comfortable,
+z0–1 could merge onto a finer rung.
 
 ## Viewing and comparing
 
-The internal app already has everything needed to look at a new map next to the live one:
-
-- **MapBuilder** loads a map from `mapbox://styles/{account}/{dataset.mapStyleId}`, where
-  `mapStyleId` comes from `packages/lib/src/consts/datasets.ts`. Point a **dev/staging** dataset
-  entry's `mapStyleId` at the newly published style.
-- **CompareMaps.tsx** uses `mapbox-gl-compare`, a swipe slider between a "before" and an "after"
-  map. Live style on one side, new style on the other, gives a direct old-vs-new swipe internally
-  before anything is released.
-
-A swipe cannot reveal a systematic bias, though: two maps that are uniformly offset still look
-alike. That is what the comparison maps below exist for, and `hires-explore landmean` gives the
-same answer as a single number per warming level.
-
-## Comparison maps: two different questions
-
-Because the grids differ by 4×, "how do the new maps differ from the live ones?" is really two
-questions, and they must not be conflated — separating resolution effects from data changes is the
-classic trap when comparing mismatched grids.
-
-**Detail diff — "what detail did we gain?"** For each new 0.1° cell,
-`new_value − the live 0.2° value covering it`, on the 0.1° grid. Highlights coastlines, mountains
-and cities where the finer grid changes the picture. Four new cells share one live parent, so real
-0.2°-blocky structure appears at deep zoom: that is signal, not an artifact.
-
-**Model diff — "did the underlying model change?"** Aggregate the new data back to 0.2° and diff
-against the live grid at matched resolution. Near zero everywhere means pure refinement; hotspots
-mean the values themselves moved.
-
-The **detail diff is built**; the model diff is not
-(see [Status](decisions-and-status.md#status)).
-
-```bash
-hires-maps live-maps                     # which live exports are on disk
-hires-maps diff         days-above-35c   # new − live, native 0.1°
-hires-maps diff-pyramid days-above-35c   # all three rungs
-hires-maps diff-all [--pyramid]          # every indicator that has both halves
-```
-
-Output goes to `data/mapbox/mts/diff-geojson/{live_id}-diff[-p02|-p08].geojsonld`, a sibling of the
-`old-geojson/` folder holding the live exports it is differenced against. Both sides of a
-comparison sit together, and neither crowds the `-hires` builds. `vector-tiles` hardcodes the same
-folder name as `DIFF_SUBDIR` in `hires.ts`, so the two must stay in step.
-
-Three properties of the output that surprise people, all deliberate:
-
-- **The result keeps the standard 18 `data_*` property names**, not a single `diff` property, so
-  the recipes, the fill expression and the app's warming-level switcher all work untouched.
-- **Values keep one decimal for every unit**, unlike the maps themselves. A real +0.7 °C
-  disagreement truncated to 0 would make the map claim agreement — the one thing a comparison map
-  must never do.
-- **`low`/`mid`/`high` stop being an ordered range.** Each is an independent comparison of its own
-  statistic, so `low` can exceed `high`. Read them as three separate comparisons, not as a range.
-
-The full behaviour of the comparison builder — the land-mask intersection, the change-map baseline
-asymmetry, the tie-breaking parent lookup — is documented in
-[`../hires-maps/README.md`](../hires-maps/README.md).
-
-## The database writer
-
-The builder has a second output behind a `--write-db` flag, **default off**. It targets the tables
-the current pipeline already uses (`pf_grid_coordinates` for cells, `pf_dataset_statistics` for
-values) rather than a parallel schema, fed by the builder's `on_feature` hook so the GeoJSON and
-database stages share one pass over the data.
-
-It is written and tested but does not persist anything: it shapes and counts the rows that *would*
-be written. Turning it on is a later phase, because the bigger grid forces schema decisions that
-are still open — see
-[Open questions: the database schema](decisions-and-status.md#the-database-schema-phase-3).
+**MapBuilder** loads `mapbox://styles/{account}/{dataset.mapStyleId}` (from
+`packages/lib/src/consts/datasets.ts`): point a dev/staging entry at the style id `create-tilesets`
+prints. **CompareMaps.tsx** is a `mapbox-gl-compare` swipe between two styles, live against new.
+The app's own map list reads `pf_maps`; the SQL that registers a style is in
+[`commands.md`](commands.md#3-registering-a-map-version-in-the-database).

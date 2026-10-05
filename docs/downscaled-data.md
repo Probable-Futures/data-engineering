@@ -1,15 +1,9 @@
-# `pf-downscaled-data/` — the new downscaled climate data
+# `pf-downscaled-data/` — the new climate data and the ERA5 observations
 
-**Reference for the raw material.** This describes what the science team delivered: where it lives,
-how the grid works, what units the numbers are in, what the 28 indicators are, and how to open a
-store. It is **not** a plan and **not** a status page — nothing here should ever need a date or a
-checkbox. For what we decided to do with the data, see
-[`decisions-and-status.md`](decisions-and-status.md); for how it becomes a web map, see
-[`hi-res-map-pipeline.md`](hi-res-map-pipeline.md).
-
-Written for someone who works with data but has never worked with climate data. Every term is
-explained the first time it appears. If a sentence uses a word you don't know, that is a bug in this
-doc — say so.
+**Reference for the raw material**: where the delivered data lives, how its grids work, what units
+the numbers are in, what the 28 indicators are, what the ERA5 files contain, and how to open a
+store. How it becomes a web map is in [`hi-res-map-pipeline.md`](hi-res-map-pipeline.md); what was
+decided about it is in [`decisions-and-status.md`](decisions-and-status.md).
 
 ## Contents
 
@@ -19,66 +13,43 @@ doc — say so.
 - [The grid](#the-grid)
 - [Reading the file names](#reading-the-file-names)
 - [The folders on disk](#the-folders-on-disk)
-- [The two batches](#the-two-batches)
 - [Inside one warming-level store](#inside-one-warming-level-store)
 - [The indicators](#the-indicators)
 - [Units](#units)
+- [ERA5 files](#era5-files)
 - [Opening a store yourself](#opening-a-store-yourself)
 
 ## Where it lives
 
 Outside this repo, at **`$PF_DOWNSCALED_DATA`** (default `~/work/pf-downscaled-data`), resolved by
-`hires_maps/config.py`:
-
-```bash
-export PF_DOWNSCALED_DATA=/path/to/pf-downscaled-data
-```
+`hires_maps/config.py`.
 
 ## Where the numbers come from
 
-Three ideas make the rest click.
-
-**A climate model is a giant weather simulation.** Physics simulations of the whole atmosphere,
-run to estimate weather far into the future. The one used here is **`MPI-ESM1-2-HR`** — treat it as
-a brand name. It was chosen because both ISIMIP and REMO already use it.
-
-**Those simulations are blurry, and downscaling sharpens them.** The raw simulation splits the
-world into big squares (~25 km or larger), so one number has to describe a mountain and its valley
-at once. **Downscaling** produces smaller squares — here ~11 km — so mountains, coasts and cities
-show up distinctly. This entire project is that sharpening exercise; "downscaled" in the folder
-name means "the sharpened version".
-
-**One emissions future is baked in.** How much the world warms depends on how much greenhouse gas
-humanity emits, and scientists model a few named scenarios. This data uses **`ssp585`**, the
-high-emissions one. Everything here assumes that scenario.
+The data is the CMIP6 global climate model **`MPI-ESM1-2-HR`** (chosen because ISIMIP and REMO
+both use it), **statistically downscaled** from its ~100 km grid to ~11 km and bias-corrected
+against observations, under the high-emissions scenario **`ssp585`**. "Downscaled" means
+sharpened: smaller squares, so mountains, coasts and cities show up distinctly. The maps live today
+(v3) are a separate lineage — regional climate models at 0.2°.
 
 ## The file format: Zarr
 
-Today's Probable Futures maps are **GeoJSON**: a list of shapes, each carrying its values. Geometry
-and values bundled together.
+Today's maps are **GeoJSON**: shapes, each carrying its values. This data is **Zarr**: a big grid of
+raw numbers plus small coordinate arrays saying what each row and column means (`lat`, `lon`, and a
+warming-level or year axis). There are no shapes inside; the build reconstructs the geometry.
 
-This data is **Zarr**, which stores only *a big grid of raw numbers* — like an enormous
-spreadsheet — plus small "ruler" lists saying what each row and column means (a list of latitudes
-`lat`, a list of longitudes `lon`, and depending on the batch a list of years or warming levels).
-There are **no shapes and no map inside**; you rebuild the geometry yourself from the rulers. That
-rebuild is our job, not the mapping tool's.
-
-A `.zarr` is a **folder**, not a file:
+A `.zarr` is a **folder**, compressed, so it needs a few lines of Python to read:
 
 ```text
-tasmax_..._1971-2010.zarr/       <- the whole thing (a folder)
-├── zarr.json                    <- table of contents: what's inside, how big
-├── tasmax/                      <- the actual grid of numbers
-├── lat/                         <- the latitude ruler  (1801 numbers)
-└── lon/                         <- the longitude ruler (3601 numbers)
+tasmax_..._1971-2010.zarr/
+├── zarr.json      <- table of contents
+├── tasmax/        <- the grid of numbers
+├── lat/           <- 1801 latitudes
+└── lon/           <- 3601 longitudes
 ```
 
-The numbers are compressed, so a text editor is useless on them — you need a few lines of Python
-(see [Opening a store yourself](#opening-a-store-yourself)).
-
-> **Note:** these are **Zarr version 3** folders. A reader that only understands the older Zarr v2
-> layout will fail on them. This is why `hires-maps/` has its own venv: `netcdfs/import` pins an
-> old `xarray` with no Zarr v3 support.
+> These are **Zarr version 3** folders; a reader that only understands Zarr v2 fails on them. That
+> is why `hires-maps/` has its own venv: `netcdfs/import` pins an old `xarray` with no v3 support.
 
 ## The grid
 
@@ -86,62 +57,53 @@ Every store uses the same global grid:
 
 | Property | Value |
 |---|---|
-| Cell size | **0.1°** on a side — about **11 km** at the equator |
-| Rows (north→south) | **1801**, from `+90°` to `−90°` |
-| Columns (west→east) | **3601**, from `−180°` to `+180°` |
+| Cell size | **0.1°** — about **11 km** at the equator |
+| Rows (north → south) | **1801**, from `+90°` to `−90°` |
+| Columns (west → east) | **3601**, from `−180°` to `+180°` (the +180° column duplicates −180°) |
 | Total cells | ≈ **6.5 million** |
-| Land cells with data | ≈ **2.2 million** (measured 2,212,863 for `days-above-35c`) |
+| Land cells with data | ≈ **2.2 million** (2,212,863 for `days-above-35c`) |
 | Ocean | **blank** (`NaN`) — about **66%** of the grid |
 
-The science team skipped the ocean on purpose. Two consequences worth carrying forward: real
-per-tile feature counts are well below the worst case a full grid would imply, and the stress cases
-for tiling are **coastlines and islands**, not open ocean.
-
-The live 0.2° maps sit on a grid that is **centre-aligned** with this one — every live cell centre
-falls exactly on a new cell centre — which is what makes the comparison maps exact integer
-arithmetic rather than interpolation. The arithmetic and its tie-breaking rule live in
-`hires_maps/livemaps.py`.
+The ocean is skipped on purpose, so real per-tile feature counts are well below the full-grid worst
+case, and the stress cases for tiling are coastlines and islands. The live 0.2° grid is
+**centre-aligned** with this one (every live centre falls exactly on a new centre), which makes the
+comparison maps exact integer arithmetic — see
+[Details that matter](hi-res-map-pipeline.md#details-that-matter).
 
 ## Reading the file names
-
-The names look like a barcode, but each piece means something:
 
 ```text
 tasmax_MPI-ESM1-2-HR_ww-isimip_ssp585_mean_1971-2010.zarr
 ```
 
-| Piece | Plain meaning |
+| Piece | Meaning |
 |---|---|
 | `tasmax` | **what** it measures — here the daily **high** temperature |
-| `MPI-ESM1-2-HR` | **which** simulation produced it |
-| `ww-isimip` | **how** it was processed — the science team's recipe. Safe to ignore. |
-| `ssp585` | **which** future scenario — the high-emissions one |
-| `mean_1971-2010` | an **average over 1971–2010** — a "typical recent conditions" snapshot |
-| `day` | built from **daily** data |
-| `wls` | sliced by **warming level** rather than by year |
-
-Two words that recur:
-
-- **climatology** — a long-term average (e.g. the 1971–2010 mean). One number per spot, no time
-  axis. "The normal."
-- **aggregate** — a summary computed from many daily values, e.g. "how many days were hotter than
-  32 °C". One number per spot *per year* (or per warming level).
+| `MPI-ESM1-2-HR` | **which** model produced it |
+| `ww-isimip` | **how** it was processed (the science team's recipe) |
+| `ssp585` | **which** emissions scenario |
+| `mean_1971-2010` | a **climatology**: one long-term average per cell, no time axis |
+| `day` | an **aggregate** built from daily data, one value per calendar year |
+| `wls` | an aggregate sliced by **warming level** rather than by year |
 
 ## The folders on disk
 
 | Folder | What it holds | Used for |
 |---|---|---|
-| `warming_levels_aggregates/` | 28 indicators × 6 warming levels (≈7 GB) | **building the new maps** (`hires-maps/`) |
-| `era5/` | the ERA5 observations, 24 indicators × 2 warming levels | building the ERA5 maps and comparisons — see [`era5.md`](era5.md) |
-| `annual_aggregates/` | the same indicators, one value per calendar year 1961–2099 | nothing in this repo reads it |
+| `warming_levels_aggregates/` | 28 indicators × 6 warming levels (≈7 GB) | **building the v4 maps** |
+| `era5/` | ERA5 observations, 24 indicators × 2 warming levels | the ERA5 maps — see [ERA5 files](#era5-files) |
+| `annual_aggregates/` | the same indicators, one value per calendar year 1961–2099 | nothing in this repo |
 | `climatologies/` | the raw ingredients, averaged over 1971–2010 | context; unit checks |
-| `climatologies_diff_era5land/` | model minus real-world observations | validation |
-| `daily/` | the raw day-by-day values behind everything above | spot checks only |
+| `climatologies_diff_era5land/` | model minus ERA5-Land observations | validation |
+| `daily/` | the raw day-by-day values (~140 years × 365 days × 6.5 M cells) | spot checks only |
 
-Only the first two are on the path to a map. `annual_aggregates/` is sliced by calendar year rather
-than warming level, which no map wants — see [The two batches](#the-two-batches) below.
+**Why the warming-level batch, not the calendar-year one.** The live maps do not show a year; they
+show *worlds* — "a place when the planet is 1.5 °C warmer" — at six levels: 0.5 °C (the
+1971–2000 baseline), 1.0, 1.5, 2.0, 2.5 and 3.0. Different scenarios reach +2 °C in different years,
+so the calendar-year batch would need a year → warming-level conversion before it could match a live
+map; the warming-level batch has it applied already, by the people who own the science.
 
-### `climatologies/` — the raw ingredients
+### `climatologies/`
 
 Each folder is one measurement averaged over 1971–2010: a single map, no time axis.
 
@@ -151,85 +113,48 @@ Each folder is one measurement averaged over 1971–2010: a single map, no time 
 | `tasmin` | daily **low** temperature | 216 to 301 | Kelvin |
 | `tas` | daily **average** temperature | 219 to 307 | Kelvin |
 | `pr` | **precipitation** rate | 0.00000002 to 0.001 | per-second rate — ×86,400 for mm/day (max ≈ 91) |
-| `hurs` | **humidity** | 16 to 94 | percent (0–100) |
-| `sfcwind` | **wind speed** | 0.1 to 15 | metres per second (×3.6 for km/h) |
-| `rsds` | **sunshine** reaching the ground | 71 to 309 | watts per square metre |
+| `hurs` | **humidity** | 16 to 94 | percent |
+| `sfcwind` | **wind speed** | 0.1 to 15 | m/s (×3.6 for km/h) |
+| `rsds` | **sunshine** reaching the ground | 71 to 309 | W/m² |
 | `pr_bil`, `pr_con2` | precipitation, two other methods | — | experiments — compare against `pr` |
-| `temperature` | *nothing new* | — | verified byte-for-byte a copy of `tas` |
-| `precipitation` | *nothing new* | — | a copy of `pr` |
+| `temperature`, `precipitation` | nothing new | — | byte-for-byte copies of `tas` and `pr` |
 
-### `climatologies_diff_era5land/` — the "did we get it right?" check
+### `climatologies_diff_era5land/`
 
-Two stores (`temperature`, `precipitation`), each a map of **model minus real-world observations**.
-ERA5-Land is a trusted observational dataset — the answer key. A perfect model would be zero
-everywhere; the measured land-mean temperature difference is **+0.008 °C**, essentially zero. That
-is the strongest single piece of evidence that the sharpened data tracks reality with no systematic
-warm or cold bias. This folder is for confidence, not for making maps.
-
-### `daily/` — the raw day-by-day values
-
-The individual daily values behind every summary above (~140 years × 365 days × 6.5 M cells), which
-makes it by far the largest folder. **No map needs it.** It is there for spot checks such as "show
-me the daily history at this one location".
-
-## The two batches
-
-The same indicators arrived twice, sliced two different ways. Only one of them is on the path to a
-map:
-
-| Batch | Sliced by | Shape of one store | Read by |
-|---|---|---|---|
-| `warming_levels_aggregates/` | **warming level**, 0.5–3.0 °C | `wl × lat × lon × stat` | `hires-maps/` (the build pipeline) |
-| `annual_aggregates/` | **calendar year**, 1961–2099 | `time × lat × lon` | nothing — kept for ad-hoc questions about a specific year |
-
-The warming-level batch is the one the map build needs, because it is shaped **exactly like the
-maps already live on probablefutures.org**. Our live maps do not show a year; they show *worlds* —
-"what a place looks like when the whole planet is 1.5 °C hotter than normal". Six of them:
-
-```text
-0.5 °C   <- the baseline / "normal" reference (the 1971-2000 period)
-1.0 °C
-1.5 °C
-2.0 °C
-2.5 °C
-3.0 °C
-```
-
-The calendar-year batch needs a year → warming-level conversion before it can be lined up against a
-live map, because different scenarios reach "+2 °C" in different years. That conversion is why it
-feeds no map: the warming-level batch already has it applied, by the people who own the science.
+Two stores (`temperature`, `precipitation`), each a map of **model minus ERA5-Land**, a trusted
+observational dataset. A perfect model reads zero everywhere; the measured land-mean temperature
+difference is **+0.008 °C**. This folder is for confidence, not for maps.
 
 ## Inside one warming-level store
 
-Each of the 28 indicators is one Zarr folder. To pull out a single number you pick three things:
+Each indicator is one Zarr folder, `wl × lat × lon × stat`. A single number needs:
 
-1. **which warming level** — 0.5 through 3.0
-2. **where** — latitude and longitude on the 0.1° grid, land only
-3. **which statistic** — one of six: `min`, `p5`, `p50`, `p95`, `max`, `mean`
+1. **a warming level** — 0.5 through 3.0
+2. **a place** — a cell on the 0.1° grid, land only
+3. **a statistic** — one of `min`, `p5`, `p50` (median), `p95`, `max`, `mean`
 
-`p50` is the median, `p5` and `p95` are a low and high estimate (the uncertainty range), `mean` is
-the average. The live maps publish three of these per warming level: `low` = `p5`, `high` = `p95`,
-and `mid` = either `mean` or `p50` depending on the indicator (see the table below).
+`p5` and `p95` are the low and high estimate. The live maps publish three per level: `low` = `p5`,
+`high` = `p95`, and `mid` = `mean` or `p50` depending on the indicator.
 
-Each store also ships **two variables**: the value itself (e.g. `days_above_35c`) and the change
-from baseline (e.g. `diff_days_above_35c`). The change is exactly `value(level) − value(0.5)`;
-verified on 1.2 M sampled values. The build derives the change itself rather than reading
-`diff_*` — for the reason, see
+Each store also ships the change from baseline as a second variable (e.g. `diff_days_above_35c`,
+next to `days_above_35c`), defined as exactly `value(level) − value(0.5)`. The build derives the
+change itself rather than reading it — see
 [Decisions](decisions-and-status.md#change-maps-derive-the-change-rather-than-reading-diff_).
 
-One store is short a level: **`ten-hottest-wbmax-days` has five warming levels, not six**. See
-[Open questions for Carlos](decisions-and-status.md#open-questions-for-carlos).
+**`ten-hottest-wbmax-days` has five warming levels, not six** — an
+[open question for Carlos](decisions-and-status.md#open-questions).
 
 ## The indicators
 
-**28 stores are on disk**, each mapping one-to-one onto a map we serve today. Units come from
-`netcdfs/import/conf.yaml`, the same file the current maps use — the stores themselves carry no
-unit labels.
+**28 stores are on disk**, each mapping one-to-one onto a live map. Units come from
+`netcdfs/import/conf.yaml`, the file the current maps use; the stores carry no unit labels.
 
-> **The source of truth is `hires_maps/indicators.py`.** This table is a readable copy. If they
-> disagree, the code is right. The registry also carries one entry with no store —
-> `dry-hot-days` (40607), which exists only so the ERA5 and v3 builds have its live id and unit —
-> so the registry is 29 entries against these 28 folders.
+> **The source of truth is `hires_maps/indicators.py`.** This table is a readable copy; if they
+> disagree, the code is right. The registry also has one entry with no store — `dry-hot-days`
+> (40607), which exists so the ERA5 and v3 builds have its live id and unit — so it holds 29
+> entries against 28 folders. A store folder whose name is not in the registry is skipped by every
+> `-all` command, which is why the slug must match the folder (`wildfire-danger-days`, not
+> `conf.yaml`'s `change-wildfire-days_v03`).
 
 | Folder / slug | Live id | Unit | `mid` is | Change map? | Transform |
 |---|---|---|---|---|---|
@@ -262,55 +187,84 @@ unit labels.
 | `probability-of-drought` | 40702 | % | mean | — | `pct100` |
 | `probability-of-extreme-drought` | 40701 | % | mean | — | `pct100` |
 
-Reading the last three columns:
-
-- **`mid` is** — which statistic becomes the map's headline value. `mean` for the heat maps **and
-  the two drought maps**; `p50` (median) for precipitation, snowy days, water balance and wildfire
-  danger days. This follows `use_mean_for_mid` in `conf.yaml` exactly, so the new maps make the same
-  choice the live maps do.
-- **Change map?** — these six are published as a *change from the baseline world*, not an absolute
-  value. The app never paints the baseline layer for them. They can also be republished as absolute
-  maps so they can sit beside ERA5 — see [`commands.md`](commands.md).
-- **Transform** — a unit conversion applied because the store's units differ from what the live map
-  publishes: the drought pair holds a 0–1 fraction where the live maps are 0–100, and water balance
-  holds a percentile where the live map publishes an SPEI z-score. `unit` above is always the unit
-  **after** the transform.
+- **`mid` is** — the headline statistic: `mean` for heat and the two drought maps, `p50` for
+  precipitation, snowy days, water balance and wildfire danger days. It follows `use_mean_for_mid`
+  in `conf.yaml`, so the new maps make the same choice as the live ones.
+- **Change map?** — published as a change from the baseline world, not an absolute value. They can
+  also be republished as absolute maps to sit beside ERA5.
+- **Transform** — a unit conversion, because the store differs from what the live map publishes:
+  the drought pair holds a 0–1 fraction (live: 0–100), water balance a percentile (live: an SPEI
+  z-score). `Unit` is always the unit **after** the transform. Both are described in
+  [Change maps and unit conversions](hi-res-map-pipeline.md#change-maps-and-unit-conversions).
 
 ## Units
 
-The single most common way to misread this data is to trust a number's units by looking at it.
+Never trust a number's units by looking at it. Units differ **per folder**: `climatologies/` is in
+Kelvin while both aggregate batches are already in °C.
 
 | If you see… | It's stored as… | To make it readable… |
 |---|---|---|
 | a temperature ~200–340 in `climatologies/` | **Kelvin** | subtract **273.15** → °C |
-| a temperature ~−40 to +40 in the aggregate batches | **already °C** | nothing to do |
-| a tiny rain number like `0.00002` | a per-**second** rate | multiply by **86,400** → mm/day |
-| humidity 0–100 | percent | nothing to do |
-| wind 0–15 | metres/second | ×3.6 → km/h |
-| a drought value 0–1 | a **fraction** | ×100 → % (this is the `pct100` transform) |
-| a blank / `NaN` | **no data** — it is ocean | skip it, leave transparent |
+| a temperature ~−40 to +40 in the aggregate batches | **already °C** | nothing |
+| a rain number like `0.00002` | a per-**second** rate | ×**86,400** → mm/day (~1.6 here) |
+| humidity 0–100 | percent | nothing |
+| wind 0–15 | m/s | ×3.6 → km/h |
+| a drought value 0–1 | a **fraction** | ×100 → % (`pct100`) |
+| a blank / `NaN` | **no data** — ocean | skip it |
 | `-inf` | another no-data marker (only in the ERA5-Land diff stores) | skip it |
 
-**The two classic mistakes:**
+## ERA5 files
 
-1. Seeing `271` and reading it as an error. It is Kelvin — −2 °C.
-2. Seeing `0.00002` for rain and reading it as basically zero. Times 86,400 it is ~1.6 mm/day.
+`$PF_DOWNSCALED_DATA/era5/` holds **24 netCDF files**, one per indicator, named
+`era5_{slug}_wls.nc` — the only netCDF `hires-maps` reads (hence its `netcdf4` dependency).
+[`hires_maps/era5.py`](../hires-maps/src/hires_maps/era5.py) reads them and normalises every quirk
+below, so the builders never see them.
 
-> **The Kelvin trap.** Units differ *per folder*, not per project: `climatologies/` is in Kelvin
-> while both aggregate batches are already in °C. Always check the folder you are in; never assume
-> from a neighbouring one.
+| | |
+|---|---|
+| Grid | 721 × 1440 at **0.25°** (~28 km); `latitude` 90 → −90, `longitude` **0 → 359.75** |
+| Warming levels | **0.5 and 1.0 only** — the observed record reaches ~1.2 °C, so no warmer world exists to aggregate |
+| Statistics | `mean` plus percentiles, under two naming schemes (below) |
+| Coverage | one finite mask, identical across all 24 files and both levels: **57.1%** of the globe |
+| Covers | 24 PF maps, including 40607 `dry-hot-days`, which has no v4 store |
+| Does not cover | drought (40701, 40702), water balance (40703), wildfire (40704), climate zones (40901), storm frequency (40612), `days-above-50c` (40110) |
+
+**Coverage is not a land mask.** 57.1% finite is neither land (~29%) nor everything: it includes
+open Pacific but not open Atlantic, and the ocean gaps are rectangles aligned to a ~5° grid (87% of
+5° × 5° blocks are all-or-nothing). On land it is complete **except Antarctica**: ERA5's last finite
+row is centred at 64.25°S, and all 668,445 v4 land cells without an ERA5 value lie south of 60°S
+(30.2% of v4's land).
+
+Quirks the reader handles:
+
+- **Longitude is 0–360**, where every other grid here is −180…180. Columns are rolled and re-sorted
+  on load.
+- **Six files are in Kelvin**, listed explicitly in `era5.KELVIN_SLUGS`: `average-temperature`,
+  `average-daytime-temperature`, `average-nighttime-temperature`, `average-winter-temperature`,
+  `ten-hottest-days`, `ten-hottest-nights`. **`ten-hottest-wb-days` is the one temperature file
+  already in °C** (range −10…30), so no rule based on the name works. Checked against v4 at several
+  cities: Cairo average temperature reads 294.54 K → 21.39 °C in ERA5, 21.37 °C in v4.
+- **Two statistic spellings.** The 19 heat files use `perc05` / `perc50` / `perc95`; the five water
+  files (`dry-hot-days`, `snowy-days`, `total-annual-precipitation`, `wettest-90-days`,
+  `wettest-day`) use `perc_5` / `perc_50` / `perc_95`, plus `perc_0`, `perc_25`, `perc_75` and
+  `perc_100`, which no map publishes. The scheme is detected per file.
+- **Five slugs differ from the registry**, translated by `era5.file_slug()`:
+
+  | ERA5 file | Registry slug | Live id |
+  |---|---|---|
+  | `days-above-26c-wb` | `days-above-26c-wbmax` | 40301 |
+  | `days-above-28c-wb` | `days-above-28c-wbmax` | 40302 |
+  | `days-above-30c-wb` | `days-above-30c-wbmax` | 40303 |
+  | `days-above-32c-wb` | `days-above-32c-wbmax` | 40304 |
+  | `ten-hottest-wb-days` | `ten-hottest-wbmax-days` | 40305 |
+
+Day counts and millimetres are already in map units, and none of the existing transforms
+(`pct100`, `percentile_to_z`) applies — they belong to the drought and water-balance maps, which
+ERA5 lacks.
 
 ## Opening a store yourself
 
-The Zarr readers are deliberately not in `netcdfs/import`'s environment (it pins an old `xarray`).
-Use `hires-maps`' venv, or a throwaway one:
-
-```bash
-python3 -m venv /tmp/zarrenv
-/tmp/zarrenv/bin/pip install "zarr>=3" xarray numpy
-```
-
-`xarray` opens the folder and hands you the numbers and the rulers together:
+Use `hires-maps`' venv, or a throwaway one (`pip install "zarr>=3" xarray numpy`):
 
 ```python
 import os
@@ -318,25 +272,19 @@ import xarray as xr
 
 BASE = os.environ.get("PF_DOWNSCALED_DATA", os.path.expanduser("~/work/pf-downscaled-data"))
 
-# --- a warming-level store: the batch the map build reads ---
+# a warming-level store: the batch the map build reads
 ds = xr.open_zarr(f"{BASE}/warming_levels_aggregates/days-above-35c/"
                   "days-above-35c_MPI-ESM1-2-HR_ww-isimip_ssp585_wls.zarr")
-print(ds)                                       # dims: wl x lat x lon x stat
 print(ds["days_above_35c"].sel(wl=1.5, stat="mean")
         .sel(lat=33.9, lon=35.5, method="nearest").item())
 
-# --- a climatology: one map, Kelvin ---
+# a climatology: one map, in Kelvin
 clim = xr.open_zarr(f"{BASE}/climatologies/tasmax/"
                     "tasmax_MPI-ESM1-2-HR_ww-isimip_ssp585_mean_1971-2010.zarr")
-celsius = clim["tasmax"] - 273.15
-print(float(celsius.sel(lat=40.7, lon=-74.0, method="nearest")), "°C")
+print(float((clim["tasmax"] - 273.15).sel(lat=40.7, lon=-74.0, method="nearest")), "°C")
 
-# --- a calendar-year store: pick a year ---
-ann = xr.open_zarr(f"{BASE}/annual_aggregates/days-above-32c/"
-                   "days-above-32c_MPI-ESM1-2-HR_ww-isimip_ssp585_day.zarr")
-print(ann.time.values[[0, -1]])                 # 1961 ... 2099
+# an ERA5 file: netCDF, `latitude`/`longitude` (0-360) rather than `lat`/`lon`
+era5 = xr.open_dataset(f"{BASE}/era5/era5_days-above-35c_wls.nc")
+print(era5["mean"].sel(wl=0.5)
+          .sel(latitude=33.9, longitude=35.5, method="nearest").item())
 ```
-
-For anything more than a one-off lookup there is a ready-made tool rather than a scratch script:
-**`hires-explore`** (in `hires-maps/`) — list, describe, point, patch and land-mean commands over
-the warming-level batch. See [`../hires-maps/README.md`](../hires-maps/README.md).

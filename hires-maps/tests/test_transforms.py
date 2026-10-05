@@ -1,8 +1,4 @@
-"""Tests for the unit transforms (`transforms.py`).
-
-The z conversion is checked against the standard library's exact `NormalDist.inv_cdf`, since our
-vectorised version is an approximation.
-"""
+"""Tests for the unit transforms. The z conversion is checked against the exact stdlib one."""
 
 from statistics import NormalDist
 
@@ -42,7 +38,7 @@ def test_percentile_to_z_recovers_spei_scale():
 
 
 def test_percentile_to_z_clamps_only_exact_zero_and_hundred():
-    # The store holds 3,800 exactly-0 percentiles; Phi^-1 is infinite there, nowhere else.
+    # Phi^-1 is infinite at exactly 0 and 100, and nowhere else.
     a = np.array([0.0, 100.0, 0.001, 50.0, np.nan], dtype="float32")
     out, clamped = transforms.apply("percentile_to_z", a)
     assert clamped == 2  # only 0.0 and 100.0; NaN is not counted
@@ -53,8 +49,7 @@ def test_percentile_to_z_clamps_only_exact_zero_and_hundred():
 
 
 def test_percentile_to_z_keeps_the_real_tail():
-    # A percentile far below the live map's lowest bin is still a real number — converting it is
-    # the whole point. An earlier floor of 0.05 flattened all of these onto z = -3.29.
+    # Percentiles far below the live map's lowest bin still convert to distinct values.
     a = np.array([0.04, 0.01, 0.001, 0.00023], dtype="float32")
     out, clamped = transforms.apply("percentile_to_z", a)
     assert clamped == 0

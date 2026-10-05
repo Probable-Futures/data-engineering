@@ -1,10 +1,8 @@
 """Tests for locating `data/mapbox/mts`, the folder every default output path hangs off.
 
-`Path(__file__).parents[3]` used to do this, which is only right for an editable install — from a
-wheel that walk lands inside site-packages. The replacement searches upward for the tracked
-`vector-tiles/` directory, from the installed file first and then from the working directory, so
-these tests build fake trees and point `config.__file__` at them rather than asserting on the real
-repo (where the search would always succeed on the first try and hide the rest).
+The search walks up to the tracked `vector-tiles/`, from the installed file and then the working
+directory. These build fake trees and point `config.__file__` at them, since on the real repo the
+first try always succeeds and hides the rest.
 """
 
 import importlib
@@ -45,7 +43,7 @@ def test_the_override_is_read_at_import_time(monkeypatch, tmp_path):
     monkeypatch.setenv(config.MTS_DIR_ENV, str(tmp_path / "mts"))
     reloaded = importlib.reload(config)
     assert reloaded.MTS_DIR == tmp_path / "mts"
-    # The two derived folders follow it, so a redirected root redirects the whole package.
+    # The derived folders follow it.
     assert reloaded.LIVE_MAPS_DIR == tmp_path / "mts" / "old-geojson"
     assert reloaded.DIFF_MAPS_DIR == tmp_path / "mts" / "diff-geojson"
 
@@ -60,8 +58,7 @@ def test_upward_search_finds_the_root_from_an_editable_install(monkeypatch, tmp_
 
 
 def test_a_wheel_install_falls_back_to_the_working_directory(monkeypatch, tmp_path):
-    # The case `parents[3]` got wrong: nothing above site-packages holds `vector-tiles/`, so the
-    # search has to carry on from where the command was actually run.
+    # Nothing above site-packages holds `vector-tiles/`, so the search carries on from the cwd.
     root = _repo(tmp_path, "checkout")
     _installed_at(monkeypatch, tmp_path / "venv" / "lib" / "python3.13" / "site-packages")
     monkeypatch.delenv(config.MTS_DIR_ENV, raising=False)
@@ -83,8 +80,7 @@ def test_the_marker_is_vector_tiles_not_the_gitignored_output_folder(monkeypatch
 
 
 def test_import_never_raises_when_no_marker_is_found(monkeypatch, tmp_path):
-    # `hires-maps --help` and every unit test import this module without touching disk, so a
-    # failed search has to fall back rather than explode. The first *write* is what fails.
+    # Importing must not touch disk, so a failed search falls back; the first write fails instead.
     _installed_at(monkeypatch, tmp_path / "nowhere")
     monkeypatch.delenv(config.MTS_DIR_ENV, raising=False)
     monkeypatch.chdir(tmp_path)

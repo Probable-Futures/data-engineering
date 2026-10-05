@@ -145,25 +145,12 @@ For more information about how we store the data in S3 buckets, and to understan
 
 ## Documentation
 
-Longer-form docs live in [`docs/`](./docs), covering the new downscaled (0.1°, ~11 km) climate data, the ERA5 observations we measure it against, and the pipeline that turns both into maps.
+The experimental maps — the new downscaled 0.1° data, comparisons against the live maps, and the ERA5 observations — are built by [`hires-maps/`](./hires-maps/README.md) and documented in [`docs/`](./docs):
 
-**Start here if you want to run something:**
-
-- [`docs/commands.md`](./docs/commands.md) — every build and publish command for all seven map families, in one place, plus the SQL that registers a style in the app.
-
-**Reference — what is true now, no dates or status:**
-
-- [`docs/downscaled-data.md`](./docs/downscaled-data.md) — what the new (v4) data is: the grid, the units, the 28 indicators, how to open a store.
-- [`docs/era5.md`](./docs/era5.md) — what ERA5 is, what we have of it, and how the reader normalises it.
-- [`docs/hi-res-map-pipeline.md`](./docs/hi-res-map-pipeline.md) — how that data becomes a web map, why low zoom overflows, and the tiling constraints that must not be broken (notably `maxzoom` ≤ 5).
-
-**Decisions, status and history:**
-
-- [`docs/decisions-and-status.md`](./docs/decisions-and-status.md) — where the work stands, why each choice was made, and what is still open. The one doc meant to change.
-- [`docs/era5-and-gcm-maps.md`](./docs/era5-and-gcm-maps.md) — the ERA5 plan as written and built, and why the raw GCM data is deferred.
-- [`docs/history/2026-downscaling-meetings.md`](./docs/history/2026-downscaling-meetings.md) — the dated minutes the project background is distilled from.
-
-The map data itself is built by [`hires-maps/`](./hires-maps/README.md).
+- [`docs/commands.md`](./docs/commands.md) — every build and publish command for the seven map families, and the SQL that registers a style in the app.
+- [`docs/hi-res-map-pipeline.md`](./docs/hi-res-map-pipeline.md) — how each family is built and tiled, and the tiling constraints that must not be broken (notably `maxzoom` ≤ 5).
+- [`docs/downscaled-data.md`](./docs/downscaled-data.md) — the input data: the v4 grid, units and 28 indicators, and the ERA5 files.
+- [`docs/decisions-and-status.md`](./docs/decisions-and-status.md) — where the work stands, why each choice was made, verified results and open questions. The one doc meant to change.
 
 ## Resources
 

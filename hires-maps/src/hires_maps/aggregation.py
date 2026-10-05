@@ -1,10 +1,7 @@
-"""Coarsen the native 0.1° grid into the pyramid rungs (0.2° and 0.8° are published).
+"""Move values between grids: coarsen into pyramid rungs, and upsample by parent lookup.
 
-Coarser cells at low zoom are what makes the tiles fit (see "The resolution pyramid" in
-docs/hi-res-map-pipeline.md). Each rung is an
-area-weighted N×N block average of the native grid — nesting perfectly, so the squares line up.
-
-`factor` is cells-per-side per block: 2 → 0.2°, 4 → 0.4° (unused), 8 → 0.8°.
+Each pyramid rung is an area-weighted `factor`×`factor` block average of the native grid (see "The
+resolution pyramid" in docs/hi-res-map-pipeline.md), so the squares nest exactly.
 """
 
 from __future__ import annotations
@@ -51,3 +48,17 @@ def coarsen(
         return arrays, lat, lon
     coarse = {name: block_weighted_mean(a, lat, factor) for name, a in arrays.items()}
     return coarse, block_centres(lat, factor), block_centres(lon, factor)
+
+
+def upsample(coarse: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """Expand a coarse (lat, lon) array onto a finer grid, given each fine cell's parent indices.
+
+    `rows`/`cols` come from a `parent_index` (`livemaps` or `era5`); a -1 there means no parent,
+    and comes back as NaN rather than an extrapolated edge value.
+    """
+    nlat, nlon = coarse.shape
+    out = coarse[np.ix_(np.clip(rows, 0, nlat - 1), np.clip(cols, 0, nlon - 1))]
+    out = out.astype("float32", copy=True)
+    out[rows < 0, :] = np.nan
+    out[:, cols < 0] = np.nan
+    return out

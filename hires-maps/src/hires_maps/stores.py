@@ -1,7 +1,6 @@
 """The shared IO layer: find and open the warming-level Zarr stores.
 
-Everything that reads the new data goes through here, so the dev tools and the (future)
-GeoJSON/DB writers all open the data the same way.
+Everything that reads the new data goes through here, so it is all opened the same way.
 """
 
 from __future__ import annotations

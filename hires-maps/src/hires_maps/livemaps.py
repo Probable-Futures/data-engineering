@@ -1,30 +1,12 @@
 """Read the **currently-live** maps — the 0.2° `.geojsonld` exports under `LIVE_MAPS_DIR`.
 
-This is the "old" half of the comparison maps (`geojson/diff_builder.py`). We read the published
-GeoJSON rather than the source netCDFs on purpose: these files hold the numbers that are actually
-on probablefutures.org today, so a difference against them is a difference against what users see.
-(The netCDFs would also work for a handful of indicators, but only `days-above-35c` is on disk, and
-`data/woodwell/water_module/` is empty — no precipitation or drought maps at all.)
+The "old" half of the comparison maps. Reading the published GeoJSON rather than the source
+netCDFs means a comparison is against exactly what users see.
 
-## The grid, and why the lookup is exact
-
-The live grid and the new 0.1° grid are **centre-aligned**: every live cell centre lands exactly on
-a new cell centre. Verified against both the netCDF coordinates and these GeoJSON polygons — the
-nearest new index for live cell *k* is exactly `2 + 2k` on both axes (max error 2.8e-14), and 0 of
-20,000 sampled polygon centres were off the 0.2° grid. So mapping between the grids is integer
-arithmetic: no interpolation, no `reindex`, no scipy.
-
-The grids are centre-aligned but **not nested**, which leaves one wrinkle: a new cell at an odd
-index sits exactly on the boundary between two live cells and is equidistant from both. The tie has
-to break somewhere, so `parent_index` breaks it consistently upwards (southward for latitude,
-eastward for longitude). One consequence at the poles: a new cell more than half a live cell outside
-the live grid gets **no** parent (index -1) rather than borrowing the nearest one, so the diff there
-is null instead of a half-cell extrapolation.
-
-## Value conventions in these files
-
-`-99999` (error) and `-88888` (barren land) are sentinels, not data — see `ERROR_VALUE` /
-`BARREN_LAND_VALUE` in `vector-tiles/configs.ts`. They are read as no-data.
+The live grid and the 0.1° grid are **centre-aligned** (every live centre is a new centre), so
+mapping between them is integer arithmetic in tenths of a degree: no interpolation. They are not
+nested, so a new cell at an odd index sits on a live boundary; `parent_index` breaks that tie
+consistently (south, east). `-99999` (error) and `-88888` (barren land) are read as no-data.
 """
 
 from __future__ import annotations
@@ -78,10 +60,8 @@ def available() -> list[str]:
     return sorted(p.stem for p in LIVE_MAPS_DIR.glob("*.geojsonld"))
 
 
-# Both grids lie on the same 0.1° lattice, so all the index arithmetic below is done in integer
-# tenths of a degree. Doing it in floating point does not work: (89.8 - 89.7) / 0.2 evaluates to
-# 0.49999999999999994, so a coordinate that is exactly on a cell boundary would fall to whichever
-# side the rounding error happened to land on — a half-cell shift that varies across the map.
+# Index arithmetic is in integer tenths of a degree: in floating point a coordinate exactly on a
+# cell boundary falls to whichever side the rounding error lands ((89.8 - 89.7) / 0.2 < 0.5).
 _TENTHS_LAT0 = 898  # the northernmost live cell centre, 89.8°
 _TENTHS_LON0 = -1798  # the westernmost live cell centre, -179.8°
 _TENTHS_STEP = 2  # the live cell size, 0.2°
@@ -93,13 +73,7 @@ def _tenths(coords: np.ndarray | float) -> np.ndarray:
 
 
 def grid_axes() -> tuple[np.ndarray, np.ndarray]:
-    """The live 0.2° grid's (lat, lon) centres — lat north-to-south, lon west-to-east.
-
-    `load` returns arrays on this grid but not the axes themselves, because every caller until now
-    already had the new grid's coordinates to hand. A build whose *output* is the live grid — the
-    absolute v3 maps — needs them. Derived from the same constants the index arithmetic uses, so
-    the two cannot drift apart.
-    """
+    """The live 0.2° grid's (lat, lon) centres — lat north-to-south, lon west-to-east."""
     lat = (_TENTHS_LAT0 - np.arange(SHAPE[0]) * _TENTHS_STEP) / 10.0
     lon = (_TENTHS_LON0 + np.arange(SHAPE[1]) * _TENTHS_STEP) / 10.0
     return lat, lon
@@ -117,9 +91,7 @@ def _offsets(coords: np.ndarray | float, axis: str) -> tuple[np.ndarray, int]:
 def cell_index(lat: float, lon: float) -> tuple[int, int]:
     """(row, col) of the live cell centred at (lat, lon), or -1 for an axis that is off the grid.
 
-    "Off the grid" means the coordinate is not a live cell centre at all — an odd number of tenths
-    from the origin. Measured on the real exports: 0 of 20,000 cells, but a silent half-cell offset
-    here would corrupt every comparison, so it is checked rather than assumed.
+    Checked rather than assumed, because a silent half-cell offset would corrupt every comparison.
     """
     out = []
     for coord, axis in ((lat, "lat"), (lon, "lon")):
@@ -133,34 +105,18 @@ def cell_index(lat: float, lon: float) -> tuple[int, int]:
 def parent_index(coords: np.ndarray, *, axis: str) -> np.ndarray:
     """For each new-grid coordinate, the index of the live cell covering it (-1 if none).
 
-    Ties — a new cell exactly on the boundary between two live cells — break upwards: southward
-    for latitude, eastward for longitude. `(delta + 1) // 2` on integer tenths is exactly
-    round-half-up. Coordinates more than half a live cell outside the live grid get -1 rather than
-    borrowing the edge cell, so the poles are null instead of extrapolated.
+    Ties break upwards (south, east): `(delta + 1) // 2` is round-half-up. A coordinate more than
+    half a live cell outside the grid gets -1, so the poles are null rather than extrapolated.
     """
     delta, count = _offsets(coords, axis)
     idx = (delta + 1) // _TENTHS_STEP
     return np.where((idx >= 0) & (idx < count), idx, -1)
 
 
-def upsample(live: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
-    """Expand a live (899, 1799) array onto the new grid using `parent_index` outputs.
-
-    Rows/cols with no parent (-1) come back as NaN, so a diff there is null rather than a
-    half-cell extrapolation.
-    """
-    out = live[np.ix_(np.clip(rows, 0, SHAPE[0] - 1), np.clip(cols, 0, SHAPE[1] - 1))]
-    out = out.astype("float32", copy=True)
-    out[rows < 0, :] = np.nan
-    out[:, cols < 0] = np.nan
-    return out
-
-
 def load(live_id: str, names: Sequence[str]) -> tuple[dict[str, np.ndarray], LoadReport]:
     """Parse one live export into a (899, 1799) float32 array per property in `names`.
 
-    Streamed line by line — these files are 250-320 MB each. Cells the export does not mention
-    (ocean, and anywhere the live model had no value) stay NaN.
+    Streamed line by line (the files are 250-320 MB). Cells the export does not mention stay NaN.
     """
     path = live_path(live_id)
     if not path.exists():
@@ -202,6 +158,15 @@ def load(live_id: str, names: Sequence[str]) -> tuple[dict[str, np.ndarray], Loa
         missing_properties=[n for n in names if n not in seen_properties],
     )
     return arrays, report
+
+
+def load_complete(live_id: str, names: Sequence[str]) -> dict[str, np.ndarray]:
+    """`load`, printing its report, for builds that need every property in `names`."""
+    arrays, report = load(live_id, names)
+    print(f"  {report.summary()}")
+    if report.missing_properties:
+        raise ValueError(f"{live_id}: the live export is missing {report.missing_properties}")
+    return arrays
 
 
 def _centre_index(ring: Iterable[Sequence[float]]) -> tuple[int, int]:

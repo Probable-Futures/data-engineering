@@ -7,32 +7,15 @@ export const DATA_LAYER_ID_PREFIX = "region-";
 export type MethodUsedForMid = "mean" | "median";
 
 /**
- * Diverging red/blue palette for the comparison maps (`--diff`), which show the new hi-res data
- * minus the currently-live map.
+ * Diverging palette for the comparison variants (`--diff`, `--era5-diff`, `--era5-v4-diff`):
+ * blue = the first-named dataset reads lower, red = higher.
  *
- * A comparison map is signed around a meaningful zero — zero means "the two datasets agree" — so it
- * needs a *diverging* ramp rather than the sequential climate ramps below: hue carries the sign,
- * saturation carries the magnitude, and the neutral middle band is a real reading rather than a gap.
- * Blue = the new data is LOWER than live, red = HIGHER, following the climate convention and
- * matplotlib's `RdBu_r`, the standard diverging ramp for a signed field.
+ * - No hex here may appear in a climate ramp below, so a comparison never reads as a climate map.
+ * - Lightest in the middle, darkest at both ends, so "the two agree" recedes.
+ * - The neutral band must not resemble `#f5f5f5` / `#e6e6e6`, which `getFillColorExpresion`
+ *   reserves for no-data and barren land: no data must never look like no difference.
  *
- * Three rules, each of which a previous version of this palette broke:
- *
- * 1. **No hex here may appear in any climate ramp below.** A comparison map answers a different
- *    question from a climate map and must not be mistakable for one at a glance. The earlier ramp
- *    was assembled *deliberately* out of hexes reused from this file — it drew from the
- *    precipitation ramp (40601) and the drought ramp (40701) — and the result read as an ordinary
- *    PF map: teal on one side, orange on the other, rather than blue against red.
- * 2. **Lightest in the middle, darkest at both ends.** The neutral band is the value a good
- *    comparison map should let you skip over; if it is the darkest colour on the map (the earlier
- *    ramp put `#515866` there) then "the two datasets agree" is what dominates the view.
- * 3. **The neutral band must not resemble `#f5f5f5` or `#e6e6e6`** — `getFillColorExpresion` in
- *    `utils.ts` reserves those for the `step` default (which also catches null / outside-the-
- *    intersection cells) and for barren land. *No data* looking like *no difference* is the one
- *    confusion a comparison map must never cause, and it is why the textbook ColorBrewer `RdBu_r`
- *    centre (`#f7f7f7`) is not used here despite the sign convention following `RdBu_r`.
- *
- * Stops must stay SYMMETRIC about zero or the eye reads a bias that is not there.
+ * Keep the stops symmetric about zero.
  */
 export const DIFF_COLORS = [
   "#08519c", // much lower than live
@@ -61,19 +44,11 @@ export const DATASETS: {
   unit: Unit;
   version: string;
   map?: Map;
-  /** Diverging palette used by `--diff`. Only maps we build comparisons for need one. */
+  /** Diverging palette for the comparison variants. */
   diffMap?: Map;
   /**
-   * Absolute-value palette used by `--absolute` / `--v3-absolute`, for the change indicators
-   * republished as absolute maps — the five with an ERA5 counterpart so they can sit beside it
-   * (40601, 40607, 40613, 40614, 40616), plus 40703 and 40704 for completeness.
-   *
-   * A separate field rather than reusing `map`, because `map` is the CHANGE ramp for these datasets
-   * and the production/hi-res maps still need it. Sharing one field would break those.
-   *
-   * 40612 has no entry and cannot get one: its live export ships `data_baseline_mid` as null on
-   * every feature, so there is no absolute baseline to add back, and the map is already a ratio
-   * ("x as frequent") whose baseline is 1x by definition.
+   * Palette for the change datasets republished as absolute maps (`--absolute`, `--v3-absolute`);
+   * their `map` is a CHANGE ramp. 40612 has none: its live export carries no baseline values.
    */
   absoluteMap?: Map;
   methodUsedForMid?: MethodUsedForMid;
@@ -360,9 +335,8 @@ export const DATASETS: {
       binHexColors: ["#a36440", "#d98600", "#ffab24", "#515866", "#25a8b7", "#007ea7", "#003459"],
     },
     diffMap: diffMap(DIFF_STOPS.millimeters),
-    // Dry -> wet, reusing the change ramp's warm/cool ends but dropping its neutral middle: an
-    // absolute total has no meaningful zero to sit either side of. Stops are the 14th-86th
-    // percentiles of the combined v3 + ERA5 land distribution, rounded.
+    // The change ramp's colours minus its neutral middle (an absolute total has no zero). Stops
+    // are the 14th-86th percentiles of the v3 + ERA5 land distribution, rounded.
     absoluteMap: {
       stops: [250, 450, 600, 900, 1250, 1750],
       binHexColors: ["#a36440", "#d98600", "#ffab24", "#8be1ff", "#25a8b7", "#007ea7", "#003459"],
@@ -377,12 +351,9 @@ export const DATASETS: {
       stops: [0, 8, 31, 61],
       binHexColors: ["#25a8b7", "#515866", "#ffab24", "#d98600", "#a36440"],
     },
-    // Cool -> hot, reusing the change ramp's own colours but dropping its neutral middle, the same
-    // swap 40601 and 40616 make: an absolute count has no zero to sit either side of, and grey at
-    // 1-16 days would read as "unchanged". Stops are the 14th-86th percentiles of the combined
-    // v3 + ERA5 land distribution. NOTE v3 and ERA5 disagree badly here (medians 34 vs 1 day) —
-    // the indicator is defined against each dataset's OWN historic 10th/90th percentiles, so its
-    // absolute values are not comparable across datasets. Revisit before publishing this one.
+    // As 40601. NOTE v3 and ERA5 disagree badly (medians 34 vs 1 day): each defines the indicator
+    // against its own historic percentiles, so the values are not comparable. Revisit before
+    // publishing.
     absoluteMap: {
       stops: [1, 16, 31, 62],
       binHexColors: ["#8be1ff", "#25a8b7", "#ffab24", "#d98600", "#a36440"],
@@ -408,11 +379,9 @@ export const DATASETS: {
       binHexColors: ["#ffab24", "#515866", "#25a8b7", "#007ea7", "#003459"],
     },
     diffMap: diffMap(DIFF_STOPS.millimeters),
-    // Dry -> wet, neutral middle dropped, as 40601 and 40616. Stops are the 14th-86th percentiles
-    // of the combined v3 + ERA5 land distribution. NOTE the two halves measure DIFFERENT
-    // quantities: the live map is precipitation from the 1-in-100-year 1-day event, while the ERA5
-    // file and the v4 store are `wettest-day`, the annual maximum 1-day total (medians 135 vs
-    // 29 mm). These stops are a compromise between the two. Revisit before publishing this one.
+    // As 40601. NOTE the live map is the 1-in-100-year 1-day event, while ERA5 and v4 are the
+    // annual wettest day (medians 135 vs 29 mm), so the stops are a compromise. Revisit before
+    // publishing.
     absoluteMap: {
       stops: [26, 68, 116, 355],
       binHexColors: ["#ffab24", "#8be1ff", "#25a8b7", "#007ea7", "#003459"],
@@ -428,8 +397,7 @@ export const DATASETS: {
       binHexColors: ["#a36440", "#d98600", "#ffab24", "#515866", "#25a8b7"],
     },
     diffMap: diffMap(DIFF_STOPS.days),
-    // NOT equal-count stops: most land has zero snowy days, so percentiles collapse onto 0. These
-    // are meaningful thresholds instead — any snow at all, a week, a month, a season.
+    // Thresholds, not percentiles (most land has no snowy days): any snow, a week, a month, a season.
     absoluteMap: {
       stops: [1, 7, 30, 90],
       binHexColors: ["#515866", "#8be1ff", "#25a8b7", "#007ea7", "#003459"],
@@ -445,7 +413,7 @@ export const DATASETS: {
       binHexColors: ["#a36440", "#d98600", "#ffab24", "#515866", "#25a8b7", "#007ea7", "#003459"],
     },
     diffMap: diffMap(DIFF_STOPS.millimeters),
-    // 14th-86th percentiles of the combined v3 + ERA5 land distribution, rounded.
+    // As 40601.
     absoluteMap: {
       stops: [120, 225, 300, 400, 550, 900],
       binHexColors: ["#a36440", "#d98600", "#ffab24", "#8be1ff", "#25a8b7", "#007ea7", "#003459"],
@@ -508,13 +476,8 @@ export const DATASETS: {
       binHexColors: ["#ec8a00", "#ffcd29", "#515866", "#baaf51", "#66a853"],
     },
     diffMap: diffMap(DIFF_STOPS.zScore),
-    // The one absolute republish that KEEPS its neutral middle: a SPEI z-score has a real zero
-    // (normal conditions), so grey in the centre is a true reading, not a gap. Stops are the
-    // 14th-86th percentiles of the v3 land distribution (no ERA5 for water balance).
-    //
-    // NOTE this republish barely changes the map. SPEI is normalised to the baseline period, so the
-    // live absolute baseline is ~0 everywhere (median 0.0, full range -0.2..0.3) and
-    // absolute = change + ~0, i.e. within one bin. Built for completeness, not because it differs.
+    // Keeps the neutral middle: a SPEI z-score has a real zero. Stops are the 14th-86th percentiles
+    // of the v3 land distribution. Barely differs from the change map: the baseline is ~0.
     absoluteMap: {
       stops: [-0.5, -0.1, 0.1, 0.4],
       binHexColors: ["#ec8a00", "#ffcd29", "#515866", "#baaf51", "#66a853"],

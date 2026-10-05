@@ -25,7 +25,7 @@ export function formatName({
   name: string;
   model?: Model;
   version: string;
-  /** Optional tag appended to the name, e.g. "-hires" (see --suffix in createTilesets). */
+  /** Appended to the name (the --suffix CLI arg). */
   suffix?: string;
 }) {
   if (model) {
@@ -34,10 +34,7 @@ export function formatName({
   return `${name} -- v${version}${suffix}`;
 }
 
-/**
- * Mapbox rejects tileset names outside `[alphanumeric, space, -, _, .]` and longer than 64 chars
- * (e.g. a "°" in the name fails with a 400). Strip anything else and truncate.
- */
+/** Mapbox rejects tileset names with characters outside `[A-Za-z0-9 -_.]` or over 64 chars. */
 export function sanitizeTilesetName(name: string): string {
   return name
     .replace(/[^A-Za-z0-9 \-_.]/g, "")
@@ -47,10 +44,8 @@ export function sanitizeTilesetName(name: string): string {
     .trim();
 }
 
-// `subdir` is for build outputs that live in a subfolder of data/mapbox/mts rather than directly in
-// it — the comparison maps in `diff-geojson/` and the ERA5 families in `era5-geojson/` (see
-// `pyramidSubdir` in hires.ts). It is a separate argument rather than part of `datasetId` because
-// the same id is also used to mint the Mapbox tileset source id, which cannot contain a slash.
+// `subdir` is a variant's folder (see VARIANTS in hires.ts). It is kept out of `datasetId` because
+// that id also becomes the tileset source id, which cannot contain a slash.
 export const datasetFile = (datasetId: string | number, subdir = ""): string =>
   path.resolve(__dirname, "../data/mapbox/mts", subdir, `${datasetId}.geojsonld`);
 
@@ -64,13 +59,7 @@ export function createTilesetId(
   return `${user}.${datasetId}${suffix}`;
 }
 
-/**
- * Tileset ids for the east/west pair.
- *
- * `suffix` is caller-controlled (the `--suffix` CLI arg) and lets you publish a distinct set of
- * tilesets without colliding with existing ones — Mapbox rejects re-creating an existing id (409).
- * Pass e.g. `--suffix=-2` or `--suffix=-hires-v1`. Empty by default.
- */
+/** Tileset ids for the east/west pair. `suffix` is the --suffix CLI arg. */
 export function createTilesetIds(
   datasetId: string,
   version: string,

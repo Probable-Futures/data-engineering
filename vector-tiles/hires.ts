@@ -1,164 +1,120 @@
 /**
- * Hi-res resolution pyramid (see "The resolution pyramid" in docs/hi-res-map-pipeline.md).
+ * The non-production map families ("variants") and their resolution pyramids (see "The resolution
+ * pyramid" in docs/hi-res-map-pipeline.md).
  *
- * The new 0.1° data overflows low-zoom tiles. We fix it by serving coarser precomputed rungs
- * at low zoom: native 0.1° at z4-5, 0.2° at z2-3, 0.8° at z0-1. Each rung is its own
- * tileset built from its own `.geojsonld` (produced by `hires-maps pyramid`), but every rung
- * KEEPS THE SAME LAYER KEYS. Because the tilesets share source-layer names and cover disjoint
- * zoom ranges, compositing them all in one style makes Mapbox serve the right rung per zoom —
- * so the map style needs no per-rung layers.
- *
- * A pyramid is a response to feature density, not a requirement. Use `rungsFor(variant)` rather
- * than HIRES_RUNGS directly: the ERA5 variant is sparse enough to publish as a single native rung
- * (see ERA5_RUNGS), and compositing one tileset works exactly the same way as compositing three.
+ * The 0.1° data overflows low-zoom tiles, so 0.1° builds are published as coarser rungs at low
+ * zoom. Each rung is its own tileset with the SAME layer keys over a disjoint zoom band, so
+ * compositing all rungs in one style makes Mapbox serve the right one per zoom.
  */
 
 import { RecipeLayers } from "./types";
 
 export interface HiResRung {
-  suffix: string; // geojsonld/tileset id suffix ("" for native 0.1°)
+  suffix: string; // geojsonld/tileset id suffix ("" for the native grid)
   minzoom: number;
   maxzoom: number;
   label: string;
 }
 
-// Rung order matters only for readability; zoom bands are disjoint and cover 0..5.
-//
-// Why z0-1 share one rung: a tileset pinned to `minzoom: 1, maxzoom: 1` (the old `-p04` rung)
-// fails Mapbox's post-publish metadata validation — "center zoom value must be greater than or
-// equal to minzoom 1", because the center zoom it derives sits below that minzoom. Letting the
-// coarsest rung start at zoom 0 avoids the problem, and 0.8° cells are ~2px at z1 so the visual
-// difference from 0.4° is imperceptible. `hires-maps pyramid` no longer generates a `-p04` file.
+// z0 and z1 share one rung: a tileset pinned to minzoom 1 / maxzoom 1 fails Mapbox's post-publish
+// metadata check ("center zoom value must be greater than or equal to minzoom 1").
 export const HIRES_RUNGS: HiResRung[] = [
-  { suffix: "", minzoom: 4, maxzoom: 5, label: "0.1" }, // native, from hires-maps build
-  { suffix: "-p02", minzoom: 2, maxzoom: 3, label: "0.2" }, // 0.2°
-  { suffix: "-p08", minzoom: 0, maxzoom: 1, label: "0.8" }, // 0.8°, covers z0 and z1
+  { suffix: "", minzoom: 4, maxzoom: 5, label: "0.1" },
+  { suffix: "-p02", minzoom: 2, maxzoom: 3, label: "0.2" },
+  { suffix: "-p08", minzoom: 0, maxzoom: 1, label: "0.8" },
 ];
 
-/**
- * ERA5 needs no pyramid: **one rung at its native 0.25°, covering z2-z5.**
- *
- * The pyramid exists because the 0.1° grid overflows the 2500 KB per-layer-per-tile ceiling at low
- * zoom — measured at 8183 KB for the worst z2 tile. ERA5 is 3.7x sparser (593K features against
- * 2.21M), which puts its worst z2 tile at an estimated ~1665 KB, inside the limit. Two things make
- * that estimate conservative: our layers are already latitude bands, so per-layer counts run below
- * whole-tile arithmetic, and ERA5 features carry 6 properties against the hi-res 18.
- *
- * z2 rather than z0 is not a compromise — every production recipe pins `minzoom: 2` and the app's
- * MIN_ZOOM is 2.2, so z0-1 has never been served. Serving z0-1 was a hi-res-only decision, and it
- * is what forced the coarse rungs there.
- *
- * NOTE: this is right for the raw ERA5 maps and is also right for the ERA5-vs-v3 comparison on the
- * 0.2° grid (~2044 KB at z2), which is why ERA5V3_RUNGS below has the same single rung. It is NOT
- * right for ERA5-vs-v4 on the 0.1° grid: that lands back near 8183 KB, so `rungsFor` gives it
- * HIRES_RUNGS instead. Question resolved; see docs/era5-and-gcm-maps.md for the workings.
- */
-export const ERA5_RUNGS: HiResRung[] = [
-  // The native grid, and the only rung. maxzoom 5 because clients overzoom past it.
-  { suffix: "", minzoom: 2, maxzoom: 5, label: "0.25" },
-];
+// Grids of 0.2° or coarser fit the per-tile size limit at z2 (production has always served 0.2° as
+// one tileset), so they publish one rung over z2-5, the same zooms production serves.
+const singleRung = (label: string): HiResRung[] => [{ suffix: "", minzoom: 2, maxzoom: 5, label }];
 
-/**
- * ERA5 used as the yardstick rather than as a map in its own right: **`v3 - ERA5` on the live
- * 0.2° grid**, so "how wrong is what we publish today". Same single rung as V3ABS_RUNGS — same
- * grid, same ~425k cells — and the note on ERA5_RUNGS above already sizes it at ~2044 KB for the
- * worst z2 tile, inside the 2500 KB ceiling.
- *
- * Unlike `era5`, this one IS a signed difference, so it takes the diverging `diffMap` ramp.
- */
-export const ERA5V3_RUNGS: HiResRung[] = [
-  // The live grid, and the only rung.
-  { suffix: "", minzoom: 2, maxzoom: 5, label: "0.2" },
-];
-
-/**
- * Which pyramid a build refers to. They differ only in what the values mean and which grid they sit
- * on, so they differ only by this infix in every id.
- *
- *  - `hires`  — the new data itself          (`hires-maps pyramid`      -> `{id}-hires*.geojsonld`)
- *  - `diff`   — the new data minus the live map (`hires-maps diff-pyramid` -> `{id}-diff*.geojsonld`)
- *  - `era5`   — the ERA5 observations themselves (`hires-maps era5-map`  -> `{id}-era5.geojsonld`)
- *  - `era5v3` — the LIVE data minus ERA5  (`era5-diff --reference v3` -> `{id}-era5v3.geojsonld`)
- *  - `era5v4` — the NEW data minus ERA5   (`era5-diff --reference v4` -> `{id}-era5v4*.geojsonld`)
- *
- * The two ERA5 comparisons are the pair that answers the migration question: `era5v3` measures how
- * wrong today's map is, `era5v4` whether the new one is closer to reality. Note the asymmetry in
- * rung count that follows from their grids — `era5v3` is one file, `era5v4` is three.
- *
- * Keeping the dataset `id` itself untouched matters: `tokenizeDatasetId` in utils.ts requires a
- * 5-digit id and would reject anything like `40105-diff`.
- *
- * Tileset-id length is fine at these spellings: the longest is `40105-era5v4-p08-east-v4` at 24
- * characters against Mapbox's 32, so there is no need for a shortened `e5v4` infix.
- */
+/** Must match `Variant` in hires-maps/src/hires_maps/geojson/output.py: it is the id infix. */
 export type PyramidVariant = "hires" | "diff" | "era5" | "era5v3" | "era5v4" | "abs" | "v3abs";
 
-/**
- * The change indicators republished as ABSOLUTE maps. Five of them (40601, 40607, 40613, 40614,
- * 40616) have an ERA5 counterpart to sit beside — and ERA5 is absolute, because deriving a change
- * from two windows of a single observed record measures weather variability as much as climate.
- * 40703 and 40704 have no ERA5 partner and are republished for completeness.
- *
- *  - `abs`   — v4 at 0.1°, so it needs the full pyramid like any other 0.1° build
- *  - `v3abs` — v3 at 0.2°, ~425k cells: the resolution production has always served at z2-5 as a
- *              single tileset, so there is nothing to coarsen. Same single rung as ERA5.
- */
-export const V3ABS_RUNGS: HiResRung[] = [
-  // The live grid, and the only rung.
-  { suffix: "", minzoom: 2, maxzoom: 5, label: "0.2" },
-];
+export type Palette = "map" | "diffMap" | "absoluteMap";
 
-/**
- * Comparison-map builds live in their own folder (`hires-maps` writes them there — see
- * DIFF_MAPS_DIR in its config.py), a sibling of the `old-geojson/` folder holding the live maps they
- * are differenced against. ERA5 builds get their own sibling folder. Hi-res builds stay directly in
- * data/mapbox/mts.
- */
-export const DIFF_SUBDIR = "diff-geojson";
-export const ERA5_SUBDIR = "era5-geojson";
+export interface VariantSpec {
+  flag: string; // the createTilesets CLI flag that selects it
+  label: string; // used in console output and tileset names
+  description: string;
+  rungs: HiResRung[];
+  // Subfolder of data/mapbox/mts holding the `.geojsonld` files ("" = the folder itself). Must
+  // match `_VARIANT_DIRS` in hires-maps/src/hires_maps/geojson/output.py.
+  subdir: string;
+  // The configs.ts palettes that can style it, in order of preference; the first one the dataset
+  // defines is used. `diffMap` is the diverging ramp for signed differences; `absoluteMap` exists
+  // because `map` is the CHANGE ramp for the change datasets.
+  palettes: Palette[];
+}
 
-/** Subfolder of data/mapbox/mts holding this variant's `.geojsonld` files ("" = the folder itself). */
-export const pyramidSubdir = (variant: PyramidVariant = "hires"): string => {
-  if (variant === "diff") return DIFF_SUBDIR;
-  if (variant === "era5" || variant === "era5v3" || variant === "era5v4") return ERA5_SUBDIR;
-  return "";
+export const VARIANTS: Record<PyramidVariant, VariantSpec> = {
+  hires: {
+    flag: "--hi-res",
+    label: "hi-res",
+    description: "hi-res (v4)",
+    rungs: HIRES_RUNGS,
+    subdir: "",
+    palettes: ["map"],
+  },
+  diff: {
+    flag: "--diff",
+    label: "diff",
+    description: "comparison (v4 - v3)",
+    rungs: HIRES_RUNGS,
+    subdir: "diff-geojson",
+    palettes: ["diffMap"],
+  },
+  era5: {
+    flag: "--era5",
+    label: "era5",
+    description: "ERA5 observations",
+    rungs: singleRung("0.25"),
+    subdir: "era5-geojson",
+    palettes: ["absoluteMap", "map"], // ERA5 is absolute, even for the change datasets
+  },
+  era5v3: {
+    flag: "--era5-diff",
+    label: "era5v3",
+    description: "comparison (v3 - ERA5)",
+    rungs: singleRung("0.2"),
+    subdir: "era5-geojson",
+    palettes: ["diffMap"],
+  },
+  era5v4: {
+    flag: "--era5-v4-diff",
+    label: "era5v4",
+    description: "comparison (v4 - ERA5)",
+    rungs: HIRES_RUNGS,
+    subdir: "era5-geojson",
+    palettes: ["diffMap"],
+  },
+  abs: {
+    flag: "--absolute",
+    label: "abs",
+    description: "absolute (v4)",
+    rungs: HIRES_RUNGS,
+    subdir: "",
+    palettes: ["absoluteMap"],
+  },
+  v3abs: {
+    flag: "--v3-absolute",
+    label: "v3abs",
+    description: "absolute (v3)",
+    rungs: singleRung("0.2"),
+    subdir: "",
+    palettes: ["absoluteMap"],
+  },
 };
 
-/** The rungs this variant publishes. The 0.1° variants need the pyramid; the coarser ones do not. */
-export const rungsFor = (variant: PyramidVariant = "hires"): HiResRung[] => {
-  if (variant === "era5") return ERA5_RUNGS;
-  if (variant === "era5v3") return ERA5V3_RUNGS;
-  if (variant === "v3abs") return V3ABS_RUNGS;
-  // era5v4 is native 0.1° like `hires`, `diff` and `abs`, so it wants the full pyramid. Stated
-  // explicitly rather than left to the fall-through: with an if-chain the compiler cannot tell you
-  // whether a new variant was considered here or forgotten.
-  if (variant === "era5v4") return HIRES_RUNGS;
-  return HIRES_RUNGS;
-};
-
-/** GeoJSON file id (within `pyramidSubdir(variant)`) for one rung of one variant. */
-export const pyramidFileId = (
-  datasetId: string,
-  rung: HiResRung,
-  variant: PyramidVariant = "hires",
-): string => `${datasetId}-${variant}${rung.suffix}`;
-
-/** Dataset id used to mint this rung's tileset ids (keeps production ids untouched). */
-export const pyramidDatasetId = (
-  datasetId: string,
-  rung: HiResRung,
-  variant: PyramidVariant = "hires",
-): string => `${datasetId}-${variant}${rung.suffix}`;
-
 /**
- * Point every layer at this rung's source and pin it to the rung's zoom band, keeping the
- * layer keys (source-layer names) identical across rungs.
+ * File id and tileset dataset id for one rung of one variant, e.g. `40105-diff-p02`. The dataset
+ * id itself stays the 5-digit production id, which `tokenizeDatasetId` requires.
  */
-export function setRungLayers(
-  layers: RecipeLayers,
-  source: string,
-  rung: HiResRung,
-): RecipeLayers {
+export const pyramidId = (datasetId: string, rung: HiResRung, variant: PyramidVariant): string =>
+  `${datasetId}-${variant}${rung.suffix}`;
+
+/** Point every layer at this rung's source and pin it to the rung's zoom band. */
+export function setRungLayers(layers: RecipeLayers, source: string, rung: HiResRung): RecipeLayers {
   return Object.fromEntries(
     Object.entries(layers).map(([name, layer]) => [
       name,
