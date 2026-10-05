@@ -20,6 +20,7 @@ import {
   createTilesetIds,
   createTilesetSourceId,
   setLayersSource,
+  sanitizeTilesetName,
   injectStyle,
   wait,
   poll,
@@ -28,6 +29,14 @@ import {
 } from "./utils";
 import { Recipe, ParsedDataset } from "./types";
 import { DATASETS, MethodUsedForMid } from "./configs";
+import {
+  HiResRung,
+  PyramidVariant,
+  VARIANTS,
+  pyramidId,
+  setRungLayers,
+  hiResCompositeUrl,
+} from "./hires";
 
 const baseClient = mbxClient({ accessToken: process.env["MAPBOX_ACCESS_TOKEN"] });
 const geoJSONS3Bucket = process.env["S3_BUCKET_NAME"];
@@ -44,14 +53,19 @@ const isTilesetPrivate = false;
 const debugTilesets = debug.extend("tilesets");
 
 const debugMTSUpload = debugTilesets.extend("upload");
-async function uploadTilesetGeoJSONSource(datasetId: string, datasetVersion: string) {
+async function uploadTilesetGeoJSONSource(
+  datasetId: string,
+  datasetVersion: string,
+  subdir = "", // see `datasetFile` in utils.ts
+) {
   debugMTSUpload("input %i", datasetId);
   let fileStream;
 
   if (appEnv === "local") {
-    fileStream = datasetFile(datasetId);
+    fileStream = datasetFile(datasetId, subdir);
   } else {
-    const key = `climate-data-geojson/v${datasetVersion}/${datasetId}.geojsonld`;
+    const prefix = subdir ? `${subdir}/` : "";
+    const key = `climate-data-geojson/v${datasetVersion}/${prefix}${datasetId}.geojsonld`;
     const s3Client = new S3Client({});
 
     try {
@@ -143,7 +157,12 @@ async function createTileset({
 }) {
   debugMTSCreate("input %O", { name, tilesetId });
   const { body, statusCode } = await tilesetsService
-    .createTileset({ name, recipe, tilesetId, private: isTilesetPrivate })
+    .createTileset({
+      name: sanitizeTilesetName(name),
+      recipe,
+      tilesetId,
+      private: isTilesetPrivate,
+    })
     .send();
   debugMTSCreate("createTileset:response %O", { body, statusCode });
   return body;
@@ -153,21 +172,23 @@ async function createTilesets({
   dataset: { id, model, version },
   east,
   west,
+  suffix = "",
 }: {
   dataset: ParsedDataset;
   east: RecipeResponse;
   west: RecipeResponse;
+  suffix?: string;
 }) {
-  const { eastId, westId } = createTilesetIds(id, version);
+  const { eastId, westId } = createTilesetIds(id, version, suffix);
   await Promise.all([
     createTileset({
       tilesetId: eastId,
-      name: formatName({ name: `${id} - East`, model, version }),
+      name: formatName({ name: `${id} - East`, model, version, suffix }),
       recipe: east.recipe,
     }),
     createTileset({
       tilesetId: westId,
-      name: formatName({ name: `${id} - West`, model, version }),
+      name: formatName({ name: `${id} - West`, model, version, suffix }),
       recipe: west.recipe,
     }),
   ]);
@@ -181,8 +202,8 @@ async function publishTileset(tilesetId: string) {
   return body;
 }
 
-async function publishTilesets(datasetId: string, version: string) {
-  const { eastId, westId } = createTilesetIds(datasetId, version);
+async function publishTilesets(datasetId: string, version: string, suffix = "") {
+  const { eastId, westId } = createTilesetIds(datasetId, version, suffix);
   const [{ jobId: eastJobId }, { jobId: westJobId }] = await Promise.all([
     publishTileset(eastId),
     publishTileset(westId),
@@ -230,8 +251,15 @@ async function waitForTilesetJob({ jobId, tilesetId, retryAfter }) {
   return body;
 }
 
-async function waitForTilesetJobs({ eastJobId, westJobId, datasetId, retryAfter, version }) {
-  const { eastId, westId } = createTilesetIds(datasetId, version);
+async function waitForTilesetJobs({
+  eastJobId,
+  westJobId,
+  datasetId,
+  retryAfter,
+  version,
+  suffix = "",
+}) {
+  const { eastId, westId } = createTilesetIds(datasetId, version, suffix);
   const [eastJob, westJob] = await Promise.all([
     waitForTilesetJob({ jobId: eastJobId, tilesetId: eastId, retryAfter }),
     waitForTilesetJob({ jobId: westJobId, tilesetId: westId, retryAfter: retryAfter + 20 }),
@@ -240,25 +268,25 @@ async function waitForTilesetJobs({ eastJobId, westJobId, datasetId, retryAfter,
 }
 
 const debugStyles = debug.extend("styles");
-async function createStyle({ id, name, model, version, map }: ParsedDataset) {
+async function createStyle({ id, name, model, version, map }: ParsedDataset, suffix = "") {
   debugStyles("input %O", { id, name });
   if (!version) {
     throw Error(`Please set a version for dataset ${id} in the configs.ts file.`);
   }
   let style;
   if (model.grid === "GCM") {
-    const tilesetId = createTilesetId(id);
+    const tilesetId = createTilesetId(id, suffix);
     style = injectStyle({
       tilesetId,
-      name: formatName({ name, version }),
+      name: formatName({ name, version, suffix }),
     });
     debugStyles("%O", { id: tilesetId, style });
   } else {
-    const { eastId, westId } = createTilesetIds(id, version);
+    const { eastId, westId } = createTilesetIds(id, version, suffix);
     style = injectStyle({
       tilesetEastId: eastId,
       tilesetWestId: westId,
-      name: formatName({ name, version }),
+      name: formatName({ name, version, suffix }),
       map,
     });
     debugStyles("%O", { eastId, westId, style });
@@ -268,7 +296,7 @@ async function createStyle({ id, name, model, version, map }: ParsedDataset) {
   return body;
 }
 
-async function processDataset(dataset: ParsedDataset) {
+async function processDataset(dataset: ParsedDataset, suffix = "") {
   console.log(`${dataset.id}: Starting tileset creation...\n`);
 
   // Stagger requests to avoid rate limiting
@@ -291,11 +319,16 @@ async function processDataset(dataset: ParsedDataset) {
 
   if (recipes.east && recipes.west) {
     const { east, west } = recipes;
-    await createTilesets({ dataset, east, west });
+    await createTilesets({ dataset, east, west, suffix });
   } else {
     await createTileset({
-      tilesetId: createTilesetId(dataset.id),
-      name: formatName({ name: dataset.id, model: dataset.model, version: dataset.version }),
+      tilesetId: createTilesetId(dataset.id, suffix),
+      name: formatName({
+        name: dataset.id,
+        model: dataset.model,
+        version: dataset.version,
+        suffix,
+      }),
       recipe: recipes.recipe,
     });
   }
@@ -308,9 +341,9 @@ async function processDataset(dataset: ParsedDataset) {
   console.log(`${dataset.id}: Publishing tilesets...\n`);
   let jobIds;
   if (dataset.model.grid === "GCM") {
-    jobIds = await publishTileset(createTilesetId(dataset.id));
+    jobIds = await publishTileset(createTilesetId(dataset.id, suffix));
   } else {
-    jobIds = await publishTilesets(dataset.id, dataset.version);
+    jobIds = await publishTilesets(dataset.id, dataset.version, suffix);
   }
 
   console.log(`${dataset.id}: Waiting on tileset jobs to finish...\n`);
@@ -324,33 +357,195 @@ async function processDataset(dataset: ParsedDataset) {
       eastJobId,
       westJobId,
       version: dataset.version,
+      suffix,
     });
   } else {
     await waitForTilesetJob({
       jobId: jobIds.jobId,
-      tilesetId: createTilesetId(dataset.id),
+      tilesetId: createTilesetId(dataset.id, suffix),
       retryAfter,
     });
   }
 
   console.log(`${dataset.id}: Creating map style...\n`);
-  await createStyle(dataset);
+  await createStyle(dataset, suffix);
 
   console.log(`${dataset.id}: Finished!\n`);
 }
 
-async function processSerial(datasets: ParsedDataset[]) {
+// Mapbox reports a taken tileset id as a 400 "<id> already exists" (documented as 409).
+function isAlreadyExists(err: any): boolean {
+  const message = err?.body?.message ?? err?.message ?? "";
+  return err?.statusCode === 409 || /already exists/i.test(message);
+}
+
+// Re-running a build updates an existing tileset's recipe instead of failing.
+async function createOrUpdateTileset(args: { name: string; recipe: Recipe; tilesetId: string }) {
+  try {
+    return await createTileset(args);
+  } catch (err: any) {
+    if (isAlreadyExists(err)) {
+      console.log(`  ${args.tilesetId} exists — updating its recipe instead\n`);
+      const { body } = await tilesetsService
+        .updateRecipe({ tilesetId: args.tilesetId, recipe: args.recipe })
+        .send();
+      return body;
+    }
+    throw err;
+  }
+}
+
+// Publishing back-to-back trips Mapbox's rate limit (429), so publish one at a time with a gap,
+// backing off exponentially when limited.
+const PUBLISH_GAP_MS = 8000;
+async function publishTilesetThrottled(tilesetId: string, attempts = 6) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await publishTileset(tilesetId);
+    } catch (err: any) {
+      if (err?.statusCode !== 429 || attempt >= attempts - 1) throw err;
+      const backoff = 20000 * 2 ** attempt; // 20s, 40s, 80s, ...
+      console.log(
+        `  rate limited publishing ${tilesetId} — retrying in ${backoff / 1000}s ` +
+          `(attempt ${attempt + 2}/${attempts})\n`,
+      );
+      await wait(backoff);
+    }
+  }
+}
+
+/**
+ * Publish one variant (see VARIANTS in hires.ts): upload one source per rung, create an east and a
+ * west tileset per rung, publish them, and create ONE style compositing every rung. Reads the
+ * `<id>-<variant>[-pNN].geojsonld` files the matching `hires-maps` command writes.
+ *
+ * `publishOnly` skips the source upload and tileset creation, to resume after a failed publish.
+ */
+async function processHiResDataset(
+  dataset: ParsedDataset,
+  variant: PyramidVariant,
+  suffix = "",
+  publishOnly = false,
+) {
+  const { id, version, model } = dataset;
+  const spec = VARIANTS[variant];
+  if (model.grid === "GCM") {
+    throw Error(`${spec.flag} supports RCM (east/west) datasets only; ${id} is GCM.`);
+  }
+  const palette = spec.palettes.find((name) => dataset[name]) ?? spec.palettes[0];
+  const map = dataset[palette];
+  if (!map && palette !== "map") {
+    throw Error(`${id}: ${spec.flag} needs a \`${palette}\` palette in configs.ts.`);
+  }
+  const { label, rungs } = spec;
+  const rungIds = (rung: HiResRung) =>
+    createTilesetIds(pyramidId(id, rung, variant), version, suffix);
+
+  if (publishOnly) {
+    console.log(`${id}: [${label}] --publish-only: skipping source upload + tileset creation\n`);
+  } else {
+    console.log(`${id}: [${label}] uploading ${rungs.length} rung source(s)...\n`);
+    const sourceByRung: Record<string, string> = {};
+    for (const rung of rungs) {
+      const { id: sourceId } = await uploadTilesetGeoJSONSource(
+        pyramidId(id, rung, variant),
+        version,
+        spec.subdir,
+      );
+      sourceByRung[rung.suffix] = sourceId;
+    }
+
+    console.log(`${id}: [${label}] validating + creating ${rungs.length * 2} tilesets...\n`);
+    for (const rung of rungs) {
+      const { eastId, westId } = rungIds(rung);
+      const sides = [
+        { side: "East", tilesetId: eastId, template: eastRecipeTemplate },
+        { side: "West", tilesetId: westId, template: westRecipeTemplate },
+      ];
+      for (const { side, tilesetId, template } of sides) {
+        const recipe: Recipe = {
+          version: template.version,
+          layers: setRungLayers(template.layers, sourceByRung[rung.suffix], rung),
+        };
+        await tilesetsService.validateRecipe({ recipe }).send();
+        await createOrUpdateTileset({
+          tilesetId,
+          name: formatName({
+            name: `${id} ${label} ${rung.label} ${side}`,
+            model,
+            version,
+            suffix,
+          }),
+          recipe,
+        });
+      }
+    }
+
+    await wait(5000);
+  }
+
+  const eastIds = rungs.map((rung) => rungIds(rung).eastId);
+  const westIds = rungs.map((rung) => rungIds(rung).westId);
+  const allIds = rungs.flatMap((rung, i) => [eastIds[i], westIds[i]]);
+
+  console.log(`${id}: [${label}] publishing ${allIds.length} tilesets (throttled)...\n`);
+  const retryAfter = randomBetween(2000, 5000);
+  const jobs: Array<{ jobId: string; tilesetId: string }> = [];
+  for (const [i, tilesetId] of allIds.entries()) {
+    if (i > 0) await wait(PUBLISH_GAP_MS);
+    const { jobId } = await publishTilesetThrottled(tilesetId);
+    console.log(`  published ${i + 1}/${allIds.length}: ${tilesetId}\n`);
+    jobs.push({ jobId, tilesetId });
+  }
+  console.log(`${id}: [${label}] waiting on ${jobs.length} tileset jobs...\n`);
+  await Promise.all(
+    jobs.map((job, i) => waitForTilesetJob({ ...job, retryAfter: retryAfter + i * 10 })),
+  );
+
+  console.log(`${id}: [${label}] creating composited style...\n`);
+  const style = injectStyle({
+    tilesetEastId: eastIds[0],
+    tilesetWestId: westIds[0],
+    name: formatName({ name: `${id} ${label}`, version, suffix }),
+    map,
+  });
+  (style.sources as any).composite.url = hiResCompositeUrl(eastIds, westIds);
+  const { body } = await stylesService.createStyle({ style }).send();
+  console.log(`  style id: ${body.id}  (put this in datasets.ts mapStyleId)\n`);
+
+  console.log(`${id}: [${label}] finished!\n`);
+}
+
+interface StartOptions {
+  /** Publish this variant instead of the production tilesets. */
+  variant?: PyramidVariant;
+  /** Appended to every tileset id and to the style name, to publish a fresh set. */
+  suffix?: string;
+  /** Variants only: skip upload + create and just publish the existing tilesets. */
+  publishOnly?: boolean;
+}
+
+async function processSerial(
+  datasets: ParsedDataset[],
+  { variant, suffix = "", publishOnly = false }: StartOptions,
+) {
   for await (const dataset of datasets) {
-    await processDataset(dataset);
+    await (variant
+      ? processHiResDataset(dataset, variant, suffix, publishOnly)
+      : processDataset(dataset, suffix));
   }
 }
 
 // TODO: Parallelize and ride rate limit
-async function processParallel(datasets: ParsedDataset[]) {
-  await Promise.all(datasets.map(processDataset));
+async function processParallel(datasets: ParsedDataset[], suffix = "") {
+  await Promise.all(datasets.map((dataset) => processDataset(dataset, suffix)));
 }
 
-export async function start(datasetIds: string[], version?: string): Promise<void> {
+export async function start(
+  datasetIds: string[],
+  version?: string,
+  options: StartOptions = {},
+): Promise<void> {
   try {
     if (datasetIds.length === 0) {
       console.log("\nNo datasets provided. Please pass dataset IDs as arguments.\n");
@@ -361,10 +556,15 @@ export async function start(datasetIds: string[], version?: string): Promise<voi
       datasetIds.includes(id),
     );
 
-    console.log("\nCreating tilesets for %O \n", datasets);
+    console.log(
+      "\nCreating %s tilesets%s for %O \n",
+      options.variant ? VARIANTS[options.variant].description : "standard",
+      options.suffix ? ` (suffix "${options.suffix}")` : "",
+      datasets,
+    );
 
-    await processSerial(datasets);
-    // await processParallel(datasets);
+    await processSerial(datasets, options);
+    // await processParallel(datasets, options.suffix);
 
     console.log("Finished tileset creation");
   } catch (error) {
@@ -374,10 +574,39 @@ export async function start(datasetIds: string[], version?: string): Promise<voi
   }
 }
 
-// Allow running as a standalone script
+// Standalone usage (with npm, pass `--` first or npm swallows the flags):
+//
+//   npm run create-tilesets -- 40105                    # production tilesets
+//   npm run create-tilesets -- 40105 --diff             # a variant: any `flag` in VARIANTS
+//   npm run create-tilesets -- 40105 --diff --suffix=-3 # fresh ids + style name
+//   npm run create-tilesets -- 40105 --diff --publish-only  # resume a failed publish
+//
+// docs/commands.md lists every variant and the `hires-maps` command that builds its files.
 if (require.main === module) {
-  const datasetIds = process.argv.slice(2);
-  start(datasetIds)
+  const fail = (message: string) => {
+    console.error(message);
+    process.exit(1);
+  };
+  const args = process.argv.slice(2);
+  // `--hi-res` alongside another variant flag is redundant, so the other one wins.
+  const flagged = (Object.keys(VARIANTS) as PyramidVariant[]).filter((variant) =>
+    args.includes(VARIANTS[variant].flag),
+  );
+  const selected = flagged.length > 1 ? flagged.filter((variant) => variant !== "hires") : flagged;
+  if (selected.length > 1) {
+    fail(`Pass only one of ${selected.map((variant) => VARIANTS[variant].flag).join(" / ")}.`);
+  }
+  if (args.includes("--suffix")) {
+    fail("Write the suffix with '=', e.g. --suffix=-3.");
+  }
+  const variant = selected[0];
+  const publishOnly = args.includes("--publish-only");
+  if (publishOnly && !variant) {
+    fail("--publish-only only applies to a variant (e.g. --hi-res); production always uploads.");
+  }
+  const suffix = args.find((a) => a.startsWith("--suffix="))?.slice("--suffix=".length) ?? "";
+  const datasetIds = args.filter((a) => !a.startsWith("--"));
+  start(datasetIds, undefined, { variant, suffix, publishOnly })
     .then(() => process.exit(0))
     .catch(() => process.exit(1));
 }

@@ -20,37 +20,58 @@ export function formatName({
   name,
   model,
   version,
+  suffix = "",
 }: {
   name: string;
   model?: Model;
   version: string;
+  /** Appended to the name (the --suffix CLI arg). */
+  suffix?: string;
 }) {
   if (model) {
-    return `${name} -- ${model.source} -- v${version}`;
+    return `${name} -- ${model.source} -- v${version}${suffix}`;
   }
-  return `${name} -- v${version}`;
+  return `${name} -- v${version}${suffix}`;
 }
 
-export const datasetFile = (datasetId: string | number): string =>
-  path.resolve(__dirname, "../data/mapbox/mts", `${datasetId}.geojsonld`);
+/** Mapbox rejects tileset names with characters outside `[A-Za-z0-9 -_.]` or over 64 chars. */
+export function sanitizeTilesetName(name: string): string {
+  return name
+    .replace(/[^A-Za-z0-9 \-_.]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64)
+    .trim();
+}
+
+// `subdir` is a variant's folder (see VARIANTS in hires.ts). It is kept out of `datasetId` because
+// that id also becomes the tileset source id, which cannot contain a slash.
+export const datasetFile = (datasetId: string | number, subdir = ""): string =>
+  path.resolve(__dirname, "../data/mapbox/mts", subdir, `${datasetId}.geojsonld`);
 
 export const unixTimestamp = () => ~~(Date.now() / 1000);
 
-export function createTilesetId(datasetId: string, user = "probablefutures"): string {
-  return `${user}.${datasetId}`;
+export function createTilesetId(
+  datasetId: string,
+  suffix = "",
+  user = "probablefutures",
+): string {
+  return `${user}.${datasetId}${suffix}`;
 }
 
+/** Tileset ids for the east/west pair. `suffix` is the --suffix CLI arg. */
 export function createTilesetIds(
   datasetId: string,
   version: string,
+  suffix = "",
   user = "probablefutures",
 ): { eastId: string; westId: string } {
   if (!version) {
     throw Error(`Please set a version for dataset ${datasetId} in the configs.ts file.`);
   }
   return {
-    eastId: `${user}.${datasetId}-east-v${version}`,
-    westId: `${user}.${datasetId}-west-v${version}`,
+    eastId: `${user}.${datasetId}-east-v${version}${suffix}`,
+    westId: `${user}.${datasetId}-west-v${version}${suffix}`,
   };
 }
 
@@ -218,6 +239,8 @@ export function parseDataset(
     name,
     unit,
     map,
+    diffMap,
+    absoluteMap,
     version,
   }: {
     id: number;
@@ -225,13 +248,15 @@ export function parseDataset(
     unit: Unit;
     version: string;
     map?: Map;
+    diffMap?: Map;
+    absoluteMap?: Map;
   },
   overrideVersion?: string,
 ): ParsedDataset {
   const decodeResult = decodeDatasetToken(
     tokenizeDatasetId({ id: id.toString(), name, unit, version: overrideVersion ?? version }),
   );
-  return { ...decodeResult, map };
+  return { ...decodeResult, map, diffMap, absoluteMap };
 }
 
 export const getFillColorExpresion = (colors: string[], bins: number[]) => {

@@ -104,6 +104,9 @@ const generateStylesAsync = async (isGeneratingStylesForV1: boolean = false) => 
  * Each replica references one dataset and has different tilesets sources and different values for paint.fill-color.
  * The latest values for this property can be fetched from the database:
  * select dataset_id, name, stops, bin_hex_colors from pf_public.pf_maps where dataset_id > 40000;
+ *
+ * Production styles only: this reads `dataset.map` and the production tileset ids, so it cannot
+ * regenerate a variant style (VARIANTS in hires.ts). Those come from createTilesets.ts.
  */
 const generateStylesSync = () => {
   console.log("Generating a style file for each map. Files will be saved in %s. \n", dir);
