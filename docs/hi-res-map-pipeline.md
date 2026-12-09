@@ -15,6 +15,7 @@ described in [`downscaled-data.md`](downscaled-data.md), every command is in
 - [Building the map data](#building-the-map-data)
 - [Comparison maps: two different questions](#comparison-maps-two-different-questions)
 - [ERA5 maps](#era5-maps)
+- [A second model: GFDL](#a-second-model-gfdl)
 - [Things that look like bugs but are not](#things-that-look-like-bugs-but-are-not)
 - [Publishing to Mapbox](#publishing-to-mapbox)
 - [Viewing and comparing](#viewing-and-comparing)
@@ -24,11 +25,11 @@ described in [`downscaled-data.md`](downscaled-data.md), every command is in
 | Term | Meaning |
 |---|---|
 | **v3** | the maps live on probablefutures.org today, on a 0.2° (~22 km) grid |
-| **v4** | the new downscaled data, on a 0.1° (~11 km) grid |
+| **v4** | the new downscaled data, on a 0.1° (~11 km) grid — from the MPI model, and now also from GFDL |
 | **ERA5** | reanalysis — gridded observations at 0.25°, the yardstick v3 and v4 are judged against |
 | **rung** | one complete copy of a map at one cell size, published as its own tileset over a band of zooms |
 | **pyramid** | all the rungs of one map — coarse cells when zoomed out, fine cells when zoomed in |
-| **variant** | which map family a build belongs to (`hires`, `diff`, `era5`, …); the infix in every file and tileset id. All seven are listed in [`commands.md`](commands.md#the-seven-map-families). |
+| **variant** | which map family a build belongs to (`hires`, `diff`, `era5`, …); the infix in every file and tileset id. All eleven are listed in [`commands.md`](commands.md#the-eleven-map-families). |
 
 ## Hard constraints
 
@@ -101,7 +102,7 @@ Each coarse rung is an N×N block average of the **native** grid
 
 | Variants | Native grid | Rungs: suffix, cell size, zooms |
 |---|---|---|
-| `hires`, `diff`, `era5v4`, `abs` | 0.1° | `""` 0.1° z4–5 · `-p02` 0.2° z2–3 · `-p08` 0.8° z0–1 |
+| `hires`, `diff`, `era5v4`, `abs`, `gfdl`, `gfdlabs`, `era5gfdl`, `gfdlmpi` | 0.1° | `""` 0.1° z4–5 · `-p02` 0.2° z2–3 · `-p08` 0.8° z0–1 |
 | `era5` | 0.25° | `""` 0.25° z2–5 (single rung) |
 | `era5v3`, `v3abs` | 0.2° | `""` 0.2° z2–5 (single rung) |
 
@@ -168,10 +169,11 @@ in its own order:
 
 | Builder | Order |
 |---|---|
-| `build` (`hires`; `abs` skips the change) | transform → coarsen → land mask → change |
+| `build` (`hires`, `gfdl`; `abs`, `gfdlabs` skip the change) | transform → coarsen → land mask → change |
 | `build_diff` (`diff`) | transform → change → subtract live → coarsen → land mask |
+| `build_gfdl_diff` (`gfdlmpi`) | transform → change, on both stores → subtract MPI → coarsen → land mask |
 | `build_era5_map` (`era5`) | mask only — no transform, no change |
-| `build_era5_v4_diff` (`era5v4`) | subtract ERA5 → coarsen → land mask |
+| `build_era5_v4_diff` (`era5v4`, `era5gfdl`) | subtract ERA5 → coarsen → land mask |
 | `build_era5_v3_diff` (`era5v3`) | `from_change` → subtract ERA5 → land mask |
 | `build_v3_absolute` (`v3abs`) | `from_change` → land mask |
 
@@ -259,8 +261,8 @@ mismatched grids.
 cities where the finer grid changes the picture. Four new cells share one live parent, so
 0.2°-blocky structure at deep zoom is signal, not an artifact.
 
-**Model diff — "did the underlying model change?"** Aggregate the new data back to 0.2° and diff at
-matched resolution. Near zero everywhere means pure refinement; hotspots mean the values moved.
+**Model diff — "did the underlying model change?"** (v4 against v3, not GFDL against MPI.) Aggregate
+the new data back to 0.2° and diff at matched resolution. Near zero everywhere means pure refinement; hotspots mean the values moved.
 
 The `diff` variant is the **detail diff**; the model diff is not built. A swipe comparison cannot
 show a systematic bias — two uniformly offset maps still look alike — which is what these maps are
@@ -369,6 +371,32 @@ percentile column is obvious on a standalone map and invisible inside a subtract
   boundary at v4 row 1543, and 1544 = 8 × 193 = 2 × 772, so no 0.2° or 0.8° block is partly covered.
   That is a property of today's data, not of the code: if ERA5's mask moved one row the edge would
   straddle blocks, and the native-grid coverage counts would not reveal it.
+
+## A second model: GFDL
+
+v4 is one climate model, MPI-ESM1-2-HR, downscaled. **GFDL-ESM4** has been through the same
+downscaling, so every v4 map can be redrawn from it to show where a second model agrees. The stores
+sit beside MPI's (`<slug>/<slug>_GFDL-ESM4_ww-isimip_ssp585_wls.zarr`) and match them in format,
+grid, land mask, warming levels and variable names, so nothing in the pipeline changes except which
+store `stages.load` opens.
+
+| Family | Built by | What it is |
+|---|---|---|
+| `gfdl` | `build --model gfdl` | GFDL itself — `hires` for the second model |
+| `gfdlabs` | `absolute --model gfdl` | a GFDL change map as absolute — `abs` for the second model |
+| `era5gfdl` | `era5-diff --reference v4 --model gfdl` | GFDL − ERA5 — `era5v4` for the second model |
+| `gfdlmpi` | `gfdl-diff` | GFDL − MPI |
+
+All four are 0.1° pyramids, written to one folder, `data/mapbox/mts/gfdl-geojson/`, and publish as
+map version 4; the infix is the only thing that tells a GFDL tileset from an MPI one ([why](decisions-and-status.md#a-second-model-is-a-family-under-v4-not-a-new-map-version)).
+
+**`gfdlmpi` compares published values**, like `diff`: both stores go through the transform and,
+for a change map, the change step with the absolute baseline kept. So the baseline slot answers "do
+the models agree on today's climate?" and every other slot "do they agree on the change?". The
+second is where they differ most: on precipitation MPI gets wetter by +3 °C where GFDL gets slightly
+drier, and the two disagree on the direction of change in ~21% of land cells at +3 °C. The grids are
+identical, so the subtraction is cell for cell, and only cells where both models have a value are
+emitted. The build refuses two stores on different grids rather than misalign them.
 
 ## Things that look like bugs but are not
 

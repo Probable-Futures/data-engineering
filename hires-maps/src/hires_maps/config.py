@@ -37,10 +37,12 @@ MTS_DIR = _find_mts_dir()
 # In a subfolder so the uploader never picks them up as builds.
 LIVE_MAPS_DIR = MTS_DIR / "old-geojson"
 
-# Output folders for the comparison and ERA5 builds. `vector-tiles` reads them by name (`subdir` in
-# VARIANTS, hires.ts), so the names are a contract.
+# Output folders for the comparison, ERA5 and GFDL builds. `vector-tiles` reads them by name
+# (`subdir` in VARIANTS, hires.ts), so the names are a contract. Every GFDL family, comparisons
+# included, goes to its own folder, so the second model's files are in one place.
 DIFF_MAPS_DIR = MTS_DIR / "diff-geojson"
 ERA5_MAPS_DIR = MTS_DIR / "era5-geojson"
+GFDL_MAPS_DIR = MTS_DIR / "gfdl-geojson"
 
 # Root of the downloaded downscaled data (contains warming_levels_aggregates/, climatologies/, ...)
 DATA_ROOT = Path(
@@ -58,8 +60,9 @@ ERA5_WARMING_LEVELS: tuple[float, ...] = (0.5, 1.0)
 # The currently-live (v3) grid's cell size, for builds whose output is the v3 grid.
 V3_STEP_DEG = 0.2
 
-# The store filename inside each indicator folder is "<slug>_<STORE_SUFFIX>".
-STORE_SUFFIX = "MPI-ESM1-2-HR_ww-isimip_ssp585_wls.zarr"
+# The store filename inside each indicator folder is "<slug>_<model source id>_<STORE_SUFFIX>",
+# one store per model (`models.Model`), as the bucket lays them out.
+STORE_SUFFIX = "ww-isimip_ssp585_wls.zarr"
 
 # The six warming levels every store carries (0.5 is the 1971-2000 baseline).
 WARMING_LEVELS: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)

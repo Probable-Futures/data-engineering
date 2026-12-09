@@ -46,6 +46,7 @@ def test_the_override_is_read_at_import_time(monkeypatch, tmp_path):
     # The derived folders follow it.
     assert reloaded.LIVE_MAPS_DIR == tmp_path / "mts" / "old-geojson"
     assert reloaded.DIFF_MAPS_DIR == tmp_path / "mts" / "diff-geojson"
+    assert reloaded.GFDL_MAPS_DIR == tmp_path / "mts" / "gfdl-geojson"
 
 
 def test_upward_search_finds_the_root_from_an_editable_install(monkeypatch, tmp_path):

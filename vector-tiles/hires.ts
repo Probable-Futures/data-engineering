@@ -29,7 +29,18 @@ export const HIRES_RUNGS: HiResRung[] = [
 const singleRung = (label: string): HiResRung[] => [{ suffix: "", minzoom: 2, maxzoom: 5, label }];
 
 /** Must match `Variant` in hires-maps/src/hires_maps/geojson/output.py: it is the id infix. */
-export type PyramidVariant = "hires" | "diff" | "era5" | "era5v3" | "era5v4" | "abs" | "v3abs";
+export type PyramidVariant =
+  | "hires"
+  | "diff"
+  | "era5"
+  | "era5v3"
+  | "era5v4"
+  | "abs"
+  | "v3abs"
+  | "gfdl"
+  | "gfdlabs"
+  | "era5gfdl"
+  | "gfdlmpi";
 
 export type Palette = "map" | "diffMap" | "absoluteMap";
 
@@ -103,6 +114,41 @@ export const VARIANTS: Record<PyramidVariant, VariantSpec> = {
     rungs: singleRung("0.2"),
     subdir: "",
     palettes: ["absoluteMap"],
+  },
+  // The second climate model. v4 is MPI, so `hires`, `abs` and `era5v4` are MPI; these are the same
+  // three built from the GFDL store, plus GFDL - MPI. Same map version (v4): only the infix differs.
+  // All four read from their own folder, gfdl-geojson.
+  gfdl: {
+    flag: "--gfdl",
+    label: "gfdl",
+    description: "GFDL model (v4)",
+    rungs: HIRES_RUNGS,
+    subdir: "gfdl-geojson",
+    palettes: ["map"],
+  },
+  gfdlabs: {
+    flag: "--gfdl-absolute",
+    label: "gfdlabs",
+    description: "absolute (v4 GFDL)",
+    rungs: HIRES_RUNGS,
+    subdir: "gfdl-geojson",
+    palettes: ["absoluteMap"],
+  },
+  era5gfdl: {
+    flag: "--era5-gfdl-diff",
+    label: "era5gfdl",
+    description: "comparison (GFDL - ERA5)",
+    rungs: HIRES_RUNGS,
+    subdir: "gfdl-geojson",
+    palettes: ["diffMap"],
+  },
+  gfdlmpi: {
+    flag: "--gfdl-mpi-diff",
+    label: "gfdlmpi",
+    description: "comparison (GFDL - MPI)",
+    rungs: HIRES_RUNGS,
+    subdir: "gfdl-geojson",
+    palettes: ["diffMap"],
   },
 };
 
