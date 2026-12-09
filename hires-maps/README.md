@@ -11,6 +11,7 @@ ERA5 observations — as `.geojsonld` files the
 | [`../docs/commands.md`](../docs/commands.md) | every build and publish command, and the id lists for each family |
 | [`../docs/downscaled-data.md`](../docs/downscaled-data.md) | the input data and the ERA5 files |
 | [`../docs/decisions-and-status.md`](../docs/decisions-and-status.md) | decisions, verified results, open questions |
+| [`../docs/cloud-server.md`](../docs/cloud-server.md) | downloading, building and publishing on an AWS server |
 
 ## Setup
 

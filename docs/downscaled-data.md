@@ -316,6 +316,10 @@ gcloud storage cp -r \
   gs://clim_data_reg_useast1/cmip6_downscaled_woodwell/warming_levels_aggregates/wettest-day .
 ```
 
+On the cloud server, [`infra/hires-server/download-data.sh`](../infra/hires-server/download-data.sh)
+fetches every indicator folder this way, plus the ERA5 files and live exports (see
+[cloud-server.md](cloud-server.md)).
+
 Then run `hires-maps coverage`: a folder the registry does not know (e.g. `aridity-index`) and a
 store no build reads (a misnamed or third-model one) are listed under the table. A store is a folder,
 so an interrupted download leaves a store that exists but fails to open; re-copy it.

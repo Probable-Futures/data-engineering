@@ -276,3 +276,4 @@ Publish one, look at it in a dev style, then run the batch.
 | [hi-res-map-pipeline.md](hi-res-map-pipeline.md) | how every family is built and tiled, and why |
 | [downscaled-data.md](downscaled-data.md) | the v4 data and the ERA5 files |
 | [decisions-and-status.md](decisions-and-status.md) | decisions, verified results, open questions, what is blocked |
+| [cloud-server.md](cloud-server.md) | running these commands on an AWS server instead of a laptop |
