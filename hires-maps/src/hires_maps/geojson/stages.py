@@ -5,6 +5,7 @@ in different orders:
 
     build                  transform -> coarsen -> change
     build_diff             transform -> change -> subtract live -> coarsen
+    build_gfdl_diff        transform -> change -> subtract MPI -> coarsen   (both halves)
     build_era5_v4_diff     subtract ERA5 -> coarsen
     build_era5_v3_diff     from_change -> subtract ERA5
     build_v3_absolute      from_change
@@ -28,6 +29,7 @@ from ..aggregation import coarsen
 from ..config import GRID_STEP_DEG, WARMING_LEVELS, WL_PREFIX
 from ..indicators import Indicator
 from ..mapping import MID_BASELINE_PROPERTY, ROLES, PlanEntry, property_name
+from ..models import Model
 
 
 @dataclass(frozen=True)
@@ -62,12 +64,13 @@ class Grid:
         )
 
 
-def load(ind: Indicator, plan: list[PlanEntry]) -> Grid:
+def load(ind: Indicator, plan: list[PlanEntry], model: Model = Model.MPI) -> Grid:
     """Load one (warming level, stat) slice per planned property, as float32 to bound memory.
 
-    Returns a native 0.1° `Grid` whose `slices` are keyed and ordered by `plan`.
+    Reads `model`'s store. Returns a native 0.1° `Grid` whose `slices` are keyed and ordered by
+    `plan`.
     """
-    ds = stores.open_store(ind.slug)
+    ds = stores.open_store(ind.slug, model)
     var = stores.value_var(ind.slug)
     slices = {
         name: ds[var].sel(wl=wl, stat=stat).values.astype("float32") for name, wl, stat in plan

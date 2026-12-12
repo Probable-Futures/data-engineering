@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from hires_maps import cli, era5, geojson, livemaps, stores
+from hires_maps.models import Model
 
 runner = CliRunner()
 
@@ -21,6 +22,7 @@ BUILDERS = [
     "build_era5_map",
     "build_era5_v3_diff",
     "build_era5_v4_diff",
+    "build_gfdl_diff",
     "build_v3_absolute",
 ]
 
@@ -33,13 +35,20 @@ def _recorder(log: list[dict]):
     return fake
 
 
+def _stores(monkeypatch, mpi, gfdl=()) -> None:
+    """Make `stores.list_on_disk` report these slugs per model."""
+    disk = {Model.MPI: list(mpi), Model.GFDL: list(gfdl)}
+    monkeypatch.setattr(stores, "list_on_disk", lambda model=Model.MPI: disk[model])
+
+
 @pytest.fixture
 def recorded(monkeypatch) -> dict[str, list[dict]]:
     """Swap every builder for a recorder; returns each builder's calls."""
     calls: dict[str, list[dict]] = {name: [] for name in BUILDERS}
     for name in BUILDERS:
         monkeypatch.setattr(geojson, name, _recorder(calls[name]))
-    monkeypatch.setattr(stores, "list_on_disk", lambda: list(KNOWN))
+    _stores(monkeypatch, KNOWN)
+    monkeypatch.setattr(stores, "unknown_stores", lambda: [])
     monkeypatch.setattr(livemaps, "available", lambda: ["40105"])
     monkeypatch.setattr(era5, "available", lambda: list(KNOWN))
     return calls
@@ -52,7 +61,8 @@ def _invoke(*args: str, code: int = 0):
 
 
 @pytest.mark.parametrize(
-    "command", ["build", "pyramid", "diff", "diff-pyramid", "absolute", "era5-map", "era5-diff"]
+    "command",
+    ["build", "pyramid", "diff", "diff-pyramid", "absolute", "era5-map", "era5-diff", "gfdl-diff"],
 )
 def test_unknown_slug_is_a_usage_error_not_a_crash(recorded, command):
     result = _invoke(command, "not-a-map", code=2)
@@ -62,7 +72,9 @@ def test_unknown_slug_is_a_usage_error_not_a_crash(recorded, command):
 
 def test_build_passes_its_options_through_and_reports_what_it_wrote(recorded):
     result = _invoke("build", "days-above-35c", "--factor", "2", "--limit", "9")
-    assert recorded["build"] == [{"slug": "days-above-35c", "out": None, "factor": 2, "limit": 9}]
+    assert recorded["build"] == [
+        {"slug": "days-above-35c", "out": None, "factor": 2, "limit": 9, "model": Model.MPI}
+    ]
     assert "days-above-35c: wrote 7 features -> days-above-35c.geojsonld" in result.output
 
 
@@ -97,7 +109,7 @@ def test_build_all_without_pyramid_builds_only_the_native_rung(recorded):
 
 
 def test_build_all_reports_a_slug_that_is_not_in_the_registry(recorded, monkeypatch):
-    monkeypatch.setattr(stores, "list_on_disk", lambda: [*KNOWN, "mystery-dataset"])
+    _stores(monkeypatch, [*KNOWN, "mystery-dataset"])
     result = _invoke("build-all")
     assert "not in the indicator registry: mystery-dataset" in result.output
     assert "mystery-dataset" not in {c["slug"] for c in recorded["build"]}
@@ -112,7 +124,7 @@ def test_diff_all_builds_only_indicators_with_a_live_export(recorded):
 def test_diff_all_calls_an_unregistered_slug_unregistered_not_missing_a_live_export(
     recorded, monkeypatch
 ):
-    monkeypatch.setattr(stores, "list_on_disk", lambda: [*KNOWN, "mystery-dataset"])
+    _stores(monkeypatch, [*KNOWN, "mystery-dataset"])
     result = _invoke("diff-all")
     assert "not in the indicator registry: mystery-dataset" in result.output
     no_live_line = next(ln for ln in result.output.splitlines() if "no live export for" in ln)
@@ -134,32 +146,47 @@ def _coverage_row(output: str, slug: str) -> list[str]:
 
 
 def test_coverage_lists_the_families_each_indicator_can_be_built_as(recorded, monkeypatch):
-    monkeypatch.setattr(stores, "list_on_disk", lambda: [*KNOWN, "total-annual-precipitation"])
+    _stores(monkeypatch, [*KNOWN, "total-annual-precipitation"], ["total-annual-precipitation"])
     monkeypatch.setattr(livemaps, "available", lambda: ["40105", "40601"])
     result = _invoke("coverage")
-    # slug, id, v4, v3, era5, then the buildable families
+    # slug, id, mpi, gfdl, v3, era5, then the buildable families
     assert _coverage_row(result.output, "days-above-35c")[2:] == [
-        "yes", "yes", "yes", "hires", "diff", "era5", "era5v3", "era5v4"
+        "yes", "—", "yes", "yes", "hires", "diff", "era5", "era5v3", "era5v4"
     ]  # fmt: skip
     assert _coverage_row(result.output, "average-temperature")[2:] == [
-        "yes", "—", "yes", "hires", "era5", "era5v4"
+        "yes", "—", "—", "yes", "hires", "era5", "era5v4"
     ]  # fmt: skip
-    # A change map also gets both absolute republishes.
+    # A change map also gets the absolute republishes; a GFDL store adds the GFDL families.
     assert _coverage_row(result.output, "total-annual-precipitation")[2:] == [
-        "yes", "yes", "—", "hires", "diff", "abs", "v3abs"
+        "yes", "yes", "yes", "—", "hires", "diff", "abs", "v3abs", "gfdl", "gfdlabs", "gfdlmpi"
     ]  # fmt: skip
-    assert _coverage_row(result.output, "frost-nights")[2:] == ["—", "—", "—", "—"]
-    assert "buildable: hires 3, diff 2, era5 2, era5v3 1, era5v4 2, abs 1, v3abs 1" in result.output
+    assert _coverage_row(result.output, "frost-nights")[2:] == ["—", "—", "—", "—", "—"]
+    assert (
+        "buildable: hires 3, diff 2, era5 2, era5v3 1, era5v4 2, abs 1, v3abs 1, "
+        "gfdl 1, gfdlabs 1, era5gfdl 0, gfdlmpi 1"
+    ) in result.output
 
 
 def test_coverage_names_what_the_registry_does_not_know(recorded, monkeypatch):
-    monkeypatch.setattr(stores, "list_on_disk", lambda: [*KNOWN, "mystery-dataset"])
+    _stores(monkeypatch, [*KNOWN, "mystery-dataset"])
     monkeypatch.setattr(era5, "available", lambda: [*KNOWN, "some-new-era5-file"])
     monkeypatch.setattr(livemaps, "available", lambda: ["40105", "40901"])
     result = _invoke("coverage")
     assert "store folders not in the registry: mystery-dataset" in result.output
     assert "ERA5 files not in the registry: some-new-era5-file" in result.output
     assert "live exports with no indicator: 40901" in result.output
+
+
+def test_coverage_names_a_store_no_model_reads(recorded, monkeypatch):
+    monkeypatch.setattr(stores, "unknown_stores", lambda: ["wettest-day/wettest-day_IPSL.zarr"])
+    result = _invoke("coverage")
+    assert "stores no build reads: wettest-day/wettest-day_IPSL.zarr" in result.output
+
+
+def test_coverage_counts_a_gfdl_only_folder_the_registry_does_not_know(recorded, monkeypatch):
+    _stores(monkeypatch, KNOWN, ["aridity-index"])
+    result = _invoke("coverage")
+    assert "store folders not in the registry: aridity-index" in result.output
 
 
 def test_era5_map_builds_one_file_and_takes_no_rung_options(recorded):
@@ -180,7 +207,7 @@ def test_era5_diff_passes_its_options_through(recorded, tmp_path):
 def test_era5_diff_reference_v4_reaches_the_v4_builder(recorded):
     _invoke("era5-diff", "days-above-35c", "--reference", "v4", "--factor", "8")
     assert recorded["build_era5_v4_diff"] == [
-        {"slug": "days-above-35c", "out": None, "factor": 8, "limit": None}
+        {"slug": "days-above-35c", "out": None, "factor": 8, "limit": None, "model": Model.MPI}
     ]
     assert recorded["build_era5_v3_diff"] == []
 
@@ -228,7 +255,86 @@ def test_era5_diff_all_v4_gates_on_the_store_not_the_live_export(recorded, monke
 
 
 def test_era5_diff_all_v4_names_a_slug_with_no_store(recorded, monkeypatch):
-    monkeypatch.setattr(stores, "list_on_disk", lambda: ["days-above-35c"])
+    _stores(monkeypatch, ["days-above-35c"])
     result = _invoke("era5-diff-all", "--reference", "v4")
     assert [c["slug"] for c in recorded["build_era5_v4_diff"]] == ["days-above-35c"]
-    assert "no v4 store (blocked): 40101" in result.output
+    assert "no MPI-ESM1-2-HR store (blocked): 40101" in result.output
+
+
+# --- the second model ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "builder"),
+    [
+        (["build", "average-temperature"], "build"),
+        (["pyramid", "average-temperature"], "build"),
+        (["absolute", "total-annual-precipitation"], "build"),
+        (["absolute-pyramid", "total-annual-precipitation"], "build"),
+        (["era5-diff", "average-temperature", "--reference", "v4"], "build_era5_v4_diff"),
+        (
+            ["era5-diff", "average-temperature", "--reference", "v4", "--pyramid"],
+            "build_era5_v4_diff",
+        ),
+    ],
+)
+def test_model_reaches_every_v4_builder(recorded, args, builder):
+    _invoke(*args, "--model", "gfdl")
+    assert recorded[builder]
+    assert {c["model"] for c in recorded[builder]} == {Model.GFDL}
+
+
+def test_build_all_with_a_model_builds_only_that_models_stores(recorded, monkeypatch):
+    _stores(monkeypatch, KNOWN, ["average-temperature"])
+    result = _invoke("build-all", "--model", "gfdl")
+    assert [(c["slug"], c["model"]) for c in recorded["build"]] == [
+        ("average-temperature", Model.GFDL)
+    ]
+    assert "building 1 GFDL-ESM4 indicators" in result.output
+
+
+def test_era5_diff_rejects_a_model_for_the_live_map(recorded):
+    result = _invoke("era5-diff", "days-above-35c", "--model", "gfdl", code=2)
+    assert "needs --reference v4" in result.output
+    _invoke("era5-diff-all", "--model", "gfdl", code=2)
+    assert not any(recorded.values())
+
+
+def test_era5_diff_all_with_a_model_gates_on_that_models_stores(recorded, monkeypatch):
+    _stores(monkeypatch, KNOWN, ["average-temperature"])
+    result = _invoke("era5-diff-all", "--reference", "v4", "--model", "gfdl")
+    assert [c["slug"] for c in recorded["build_era5_v4_diff"]] == ["average-temperature"]
+    assert "no GFDL-ESM4 store (blocked): 40105" in result.output
+
+
+def test_gfdl_diff_passes_its_options_through(recorded, tmp_path):
+    out = tmp_path / "x.geojsonld"
+    _invoke("gfdl-diff", "average-temperature", "--factor", "2", "--out", str(out), "--limit", "9")
+    assert recorded["build_gfdl_diff"] == [
+        {"slug": "average-temperature", "out": out, "factor": 2, "limit": 9}
+    ]
+
+
+def test_gfdl_diff_pyramid_builds_one_rung_per_factor(recorded):
+    _invoke("gfdl-diff", "average-temperature", "--pyramid")
+    assert [c["factor"] for c in recorded["build_gfdl_diff"]] == list(cli.PYRAMID_FACTORS)
+    _invoke("gfdl-diff", "average-temperature", "--pyramid", "--out", "x.geojsonld", code=2)
+
+
+def test_gfdl_diff_all_needs_both_models_stores(recorded, monkeypatch):
+    # GFDL without MPI is blocked and named; MPI without GFDL is simply not a candidate.
+    _stores(monkeypatch, ["average-temperature"], ["average-temperature", "days-above-35c"])
+    result = _invoke("gfdl-diff-all", "--pyramid")
+    assert [(c["slug"], c["factor"]) for c in recorded["build_gfdl_diff"]] == [
+        ("average-temperature", f) for f in cli.PYRAMID_FACTORS
+    ]
+    assert "no MPI-ESM1-2-HR store (blocked): 40105" in result.output
+
+
+def test_gfdl_diff_skips_when_a_store_is_missing(recorded, monkeypatch):
+    def missing(slug, out=None, **kw):
+        raise FileNotFoundError(f"no GFDL-ESM4 store for {slug}")
+
+    monkeypatch.setattr(geojson, "build_gfdl_diff", missing)
+    result = _invoke("gfdl-diff", "days-above-35c")
+    assert "skip 'days-above-35c' — no GFDL-ESM4 store for days-above-35c" in result.output

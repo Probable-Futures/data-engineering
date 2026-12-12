@@ -18,6 +18,7 @@ decided about it is in [`decisions-and-status.md`](decisions-and-status.md).
 - [Units](#units)
 - [ERA5 files](#era5-files)
 - [Opening a store yourself](#opening-a-store-yourself)
+- [Downloading more data](#downloading-more-data)
 
 ## Where it lives
 
@@ -31,6 +32,14 @@ both use it), **statistically downscaled** from its ~100 km grid to ~11 km and b
 against observations, under the high-emissions scenario **`ssp585`**. "Downscaled" means
 sharpened: smaller squares, so mountains, coasts and cities show up distinctly. The maps live today
 (v3) are a separate lineage — regional climate models at 0.2°.
+
+A **second model, `GFDL-ESM4`**, has since been put through the same downscaling, so a map can be
+checked against a second opinion: where MPI and GFDL agree the projection is more trustworthy. The
+GFDL stores are identical in format, grid, land mask, warming levels and variable names; only the
+numbers differ. On the first two indicators compared, GFDL's baseline is ~0.4 °C warmer than MPI's
+with nearly the same warming by +3 °C, while on precipitation the two disagree on the *direction*
+of change in ~21% of land cells at +3 °C. Both stay v4; the map families built from GFDL carry a `gfdl`
+infix ([commands.md](commands.md#the-eleven-map-families)).
 
 ## The file format: Zarr
 
@@ -79,7 +88,7 @@ tasmax_MPI-ESM1-2-HR_ww-isimip_ssp585_mean_1971-2010.zarr
 | Piece | Meaning |
 |---|---|
 | `tasmax` | **what** it measures — here the daily **high** temperature |
-| `MPI-ESM1-2-HR` | **which** model produced it |
+| `MPI-ESM1-2-HR` | **which** model produced it (`GFDL-ESM4` for the second model) |
 | `ww-isimip` | **how** it was processed (the science team's recipe) |
 | `ssp585` | **which** emissions scenario |
 | `mean_1971-2010` | a **climatology**: one long-term average per cell, no time axis |
@@ -90,7 +99,7 @@ tasmax_MPI-ESM1-2-HR_ww-isimip_ssp585_mean_1971-2010.zarr
 
 | Folder | What it holds | Used for |
 |---|---|---|
-| `warming_levels_aggregates/` | 28 indicators × 6 warming levels (≈7 GB) | **building the v4 maps** |
+| `warming_levels_aggregates/` | 28 indicators × 6 warming levels (≈7 GB per model), one folder per indicator holding one store per model | **building the v4 maps** |
 | `era5/` | ERA5 observations, 24 indicators × 2 warming levels | the ERA5 maps — see [ERA5 files](#era5-files) |
 | `annual_aggregates/` | the same indicators, one value per calendar year 1961–2099 | nothing in this repo |
 | `climatologies/` | the raw ingredients, averaged over 1971–2010 | context; unit checks |
@@ -288,3 +297,29 @@ era5 = xr.open_dataset(f"{BASE}/era5/era5_days-above-35c_wls.nc")
 print(era5["mean"].sel(wl=0.5)
           .sel(latitude=33.9, longitude=35.5, method="nearest").item())
 ```
+
+## Downloading more data
+
+The builds look for each store at
+
+```text
+$PF_DOWNSCALED_DATA/warming_levels_aggregates/<slug>/<slug>_<MODEL>_ww-isimip_ssp585_wls.zarr
+```
+
+which is the bucket's own layout, so copying an indicator's folder from
+`gs://clim_data_reg_useast1/cmip6_downscaled_woodwell/warming_levels_aggregates/` into
+`warming_levels_aggregates/` is all a new indicator or model needs:
+
+```bash
+cd ~/work/pf-downscaled-data/warming_levels_aggregates
+gcloud storage cp -r \
+  gs://clim_data_reg_useast1/cmip6_downscaled_woodwell/warming_levels_aggregates/wettest-day .
+```
+
+On the cloud server, [`infra/hires-server/download-data.sh`](../infra/hires-server/download-data.sh)
+fetches every indicator folder this way, plus the ERA5 files and live exports (see
+[cloud-server.md](cloud-server.md)).
+
+Then run `hires-maps coverage`: a folder the registry does not know (e.g. `aridity-index`) and a
+store no build reads (a misnamed or third-model one) are listed under the table. A store is a folder,
+so an interrupted download leaves a store that exists but fails to open; re-copy it.

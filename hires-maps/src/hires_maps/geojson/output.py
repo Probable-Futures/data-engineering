@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
 
-from ..config import DIFF_MAPS_DIR, ERA5_MAPS_DIR, MTS_DIR
+from ..config import DIFF_MAPS_DIR, ERA5_MAPS_DIR, GFDL_MAPS_DIR, MTS_DIR
 from ..geometry import cell_ring
 from ..indicators import Indicator
+from ..models import Model
 from .stages import Grid, land_mask
 
 PROGRESS_EVERY = 250_000
@@ -28,7 +30,26 @@ class Variant(StrEnum):
     ERA5_V4 = "era5v4"  # v4 - ERA5
     ABS = "abs"  # a v4 change map, published absolute
     V3ABS = "v3abs"  # a v3 change map, published absolute
+    GFDL = "gfdl"  # v4 from the GFDL model (`hires` is MPI)
+    GFDL_ABS = "gfdlabs"  # a GFDL change map, published absolute
+    ERA5_GFDL = "era5gfdl"  # GFDL - ERA5
+    GFDL_MPI = "gfdlmpi"  # GFDL - MPI
 
+
+@dataclass(frozen=True)
+class ModelVariants:
+    """The variants one model's v4 builds publish as."""
+
+    own: Variant  # the model itself
+    absolute: Variant  # a change map republished absolute
+    era5: Variant  # the model minus ERA5
+
+
+# MPI keeps the original names: v4 was built from it before there was a second model.
+MODEL_VARIANTS: dict[Model, ModelVariants] = {
+    Model.MPI: ModelVariants(own=Variant.HIRES, absolute=Variant.ABS, era5=Variant.ERA5_V4),
+    Model.GFDL: ModelVariants(own=Variant.GFDL, absolute=Variant.GFDL_ABS, era5=Variant.ERA5_GFDL),
+}
 
 # Variants written to their own folder rather than MTS_DIR. Must match `subdir` in VARIANTS
 # (vector-tiles/hires.ts).
@@ -37,6 +58,10 @@ _VARIANT_DIRS = {
     Variant.ERA5: ERA5_MAPS_DIR,
     Variant.ERA5_V3: ERA5_MAPS_DIR,
     Variant.ERA5_V4: ERA5_MAPS_DIR,
+    Variant.GFDL: GFDL_MAPS_DIR,
+    Variant.GFDL_ABS: GFDL_MAPS_DIR,
+    Variant.ERA5_GFDL: GFDL_MAPS_DIR,
+    Variant.GFDL_MPI: GFDL_MAPS_DIR,
 }
 
 

@@ -25,9 +25,10 @@ import xarray as xr
 
 from hires_maps import era5, livemaps, stores
 from hires_maps.config import ERA5_WARMING_LEVELS, WARMING_LEVELS
-from hires_maps.geojson import build_diff, build_era5_v3_diff, build_era5_v4_diff
+from hires_maps.geojson import build_diff, build_era5_v3_diff, build_era5_v4_diff, build_gfdl_diff
 from hires_maps.indicators import Indicator, require
 from hires_maps.mapping import property_plan
+from hires_maps.models import Model
 
 LAND = (89.8, -179.8)  # (lat, lon): a live 0.2° centre, inside the populated ERA5 cell
 OURS_ONLY = (89.8, -179.6)  # also a live centre, but outside the populated ERA5 cell
@@ -66,9 +67,29 @@ def fake_store(monkeypatch) -> Callable[..., xr.Dataset]:
 
     `values` is a number or `{warming_level: number}` written to every stat of the `land` cells
     (the rest is ocean), or a 2-D `(lat, lon)` array written to every level and stat.
-    """
 
-    def make(slug: str, values, *, lat=(LAND[0],), lon=(LAND[1], OURS_ONLY[1]), land=((0, 0),)):
+    `model` makes the store that model's only; without one it answers for every model not given
+    its own. Opening a model with neither raises `FileNotFoundError`, as a missing store does.
+    """
+    by_model: dict[Model | None, xr.Dataset] = {}
+
+    def open_store(slug: str, model: Model = Model.MPI) -> xr.Dataset:
+        ds = by_model.get(model, by_model.get(None))
+        if ds is None:
+            raise FileNotFoundError(f"no {model.source_id} store for {slug}")
+        return ds
+
+    monkeypatch.setattr(stores, "open_store", open_store)
+
+    def make(
+        slug: str,
+        values,
+        *,
+        lat=(LAND[0],),
+        lon=(LAND[1], OURS_ONLY[1]),
+        land=((0, 0),),
+        model: Model | None = None,
+    ):
         plan = property_plan(require(slug))
         wls = sorted({wl for _, wl, _ in plan})
         stats = sorted({stat for _, _, stat in plan})
@@ -85,7 +106,7 @@ def fake_store(monkeypatch) -> Callable[..., xr.Dataset]:
             {stores.value_var(slug): (("lat", "lon", "wl", "stat"), data)},
             coords={"lat": list(lat), "lon": list(lon), "wl": wls, "stat": stats},
         )
-        monkeypatch.setattr(stores, "open_store", lambda _slug: ds)
+        by_model[model] = ds
         return ds
 
     return make
@@ -150,14 +171,20 @@ def fake_era5(tmp_path, monkeypatch) -> Callable[..., Path]:
     return make
 
 
-COMPARISONS = {"diff": build_diff, "era5v3": build_era5_v3_diff, "era5v4": build_era5_v4_diff}
+COMPARISONS = {
+    "diff": build_diff,
+    "era5v3": build_era5_v3_diff,
+    "era5v4": build_era5_v4_diff,
+    "gfdlmpi": build_gfdl_diff,
+}
 
 
 @pytest.fixture
 def compare(fake_store, live_export, fake_era5, monkeypatch, tmp_path):
     """Run one comparison build with `ours` and `theirs` at `LAND`. Returns (features, n, coverage).
 
-    `kind` is a `COMPARISONS` key: "diff" (v4 - v3), "era5v3" (v3 - ERA5) or "era5v4" (v4 - ERA5).
+    `kind` is a `COMPARISONS` key: "diff" (v4 - v3), "era5v3" (v3 - ERA5), "era5v4" (v4 - ERA5) or
+    "gfdlmpi" (GFDL - MPI, where `ours` is the GFDL store and `theirs` the MPI one).
     Values are a number or `{warming_level: number}`. `ours_only` adds an `OURS_ONLY` cell with no
     reference value; `theirs=None` writes no reference at all.
     """
@@ -176,12 +203,16 @@ def compare(fake_store, live_export, fake_era5, monkeypatch, tmp_path):
         if kind == "era5v3":
             live_export(ind.live_id, live_cells(ind, ours, ERA5_WARMING_LEVELS, cells))
         else:
-            fake_store(slug, ours, land=((0, 0), (0, 1)) if ours_only else ((0, 0),))
+            ours_model = Model.GFDL if kind == "gfdlmpi" else None
+            land = ((0, 0), (0, 1)) if ours_only else ((0, 0),)
+            fake_store(slug, ours, land=land, model=ours_model)
 
         if theirs is None:
             monkeypatch.setattr(era5, "ERA5_DIR", tmp_path / "no-era5-here")
         elif kind == "diff":
             live_export(ind.live_id, live_cells(ind, theirs, WARMING_LEVELS, [LAND]))
+        elif kind == "gfdlmpi":
+            fake_store(slug, theirs, model=Model.MPI)
         else:
             fake_era5(slug, per_wl(theirs, ERA5_WARMING_LEVELS))
 

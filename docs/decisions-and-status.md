@@ -29,7 +29,7 @@ Everything runs on the `feat-hi-res-maps-experiment` branch, under its own Mapbo
 | **2 — make the low zooms fit** | the three-rung pyramid, `-p08` z0–1 / `-p02` z2–3 / native z4–5 | Shipped. Re-publish verification outstanding. |
 | **3 — the database** | settle the schema, write the v4 statistics, reconcile with the app's point-value / download / API consumers | Not started; nothing writes to the database yet. See [below](#the-database-schema-phase-3). |
 
-The six other families, all with commands in [`commands.md`](commands.md):
+The other families, all with commands in [`commands.md`](commands.md):
 
 | Family | Where it stands |
 |---|---|
@@ -38,6 +38,7 @@ The six other families, all with commands in [`commands.md`](commands.md):
 | `era5v3` (v3 − ERA5) | 23 buildable, 22 published — 40607 has no `diffMap`. |
 | `era5v4` (v4 − ERA5) | 23 buildable, all 23 published. |
 | `abs` / `v3abs` (change maps as absolute) | Built for the change indicators; absolute stops are in `configs.ts`; the matching `pf_maps` rows are not written. |
+| `gfdl` / `gfdlabs` / `era5gfdl` / `gfdlmpi` (the second model) | Built for 40101 and 40601, the two GFDL stores downloaded so far; not yet published, and not yet in a MapBuilder registry. |
 
 ## Decision log
 
@@ -142,6 +143,21 @@ The consequence is that for those five an ERA5 map and the live map are differen
 11.5°N 9.5°W the live map reads `+12 mm` where ERA5 reads `1071 mm` — which is why the change maps
 are also republished as absolute (`abs`, `v3abs`), each with its own absolute stops.
 
+### A second model is a family under v4, not a new map version
+
+GFDL-ESM4 went through the same downscaling as MPI, so it is the same generation of data; calling
+it v5 would say the method changed. It publishes as map version 4 with a `gfdl` infix
+(`probablefutures.40601-gfdl-west-v4`), the way `era5v3` and `diff` are told apart. MPI keeps the
+original names (`hires`, `abs`, `era5v4`) because they were published before there was a second
+model, and renaming them would orphan styles already in use.
+
+The app identifies a map by `(dataset, map_version)`, so a GFDL `pf_maps` row at version 4 would
+hide MPI's. GFDL goes into a MapBuilder registry instead, as ERA5 does.
+
+The model is a build option (`--model gfdl`), not a set of new commands, so every v4 family —
+and every indicator that gets a GFDL store later — is covered without new code. The one new build
+is `gfdlmpi`, which subtracts the two stores cell for cell: same grid, same land mask, no lookup.
+
 ## Verified results
 
 **The new data runs cooler than the live maps at every warming level.** Area-weighted land means
@@ -213,6 +229,10 @@ None of these block the build.
   tile-wise processing rather than a physical mask. No map is affected — land outside Antarctica is
   complete — but did the same tiling touch any land values?
 - **The raw GCM data** — three questions in [Deferred](#deferred-raw-gcm-data).
+- **Why GFDL-ESM4**, and is it the second of several models? Which indicators will get it (heat and
+  water so far)?
+- **`aridity-index`** is in the bucket but is not one of the 28 indicators and has no live map:
+  what is it, which unit and range, and is it meant to be published?
 
 ### For the team
 
@@ -252,7 +272,9 @@ None of these block the build.
 - **Give 40607 a `diffMap`** (`diffMap(DIFF_STOPS.days)`) to publish its `era5v3`.
 - **Write the `pf_maps` rows** for the comparison and absolute families, with their own stops.
 - **Build the model diff** — aggregate v4 to 0.2° before subtracting, to separate "the model moved"
-  from "the resolution changed".
+  from "the resolution changed". (Not `gfdlmpi`, which compares two climate models.)
+- **Publish the GFDL families** for 40101 and 40601 and add them to a MapBuilder registry in the
+  apps repo, labelled "v4 · GFDL".
 - **Lower the app's `MIN_ZOOM`** (2.2 in `mapConsts.ts`) when the z0–1 rung should be visible.
 - **Consider a rendered-pixel regression**: snapshot fixed cameras via the Static Images API for
   both styles and `pixelmatch` the PNGs, which catches low-zoom corruption without eyeballing Studio.

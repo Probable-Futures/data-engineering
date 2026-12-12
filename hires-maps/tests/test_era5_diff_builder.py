@@ -131,7 +131,7 @@ def test_v4_fully_null_block_is_dropped(v4_block):
 
 def test_v4_refuses_a_transformed_indicator_before_loading_anything(monkeypatch, tmp_path):
     # `probability-of-drought` stores a 0-1 fraction; comparing it raw would still draw a map.
-    def no_load(_slug):
+    def no_load(_slug, _model=None):
         raise AssertionError("loaded the store")
 
     monkeypatch.setattr(stores, "open_store", no_load)

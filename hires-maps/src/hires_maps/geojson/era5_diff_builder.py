@@ -2,6 +2,7 @@
 
     build_era5_v3_diff    v3 - ERA5, on the live 0.2° grid, one rung: how wrong is today's map?
     build_era5_v4_diff    v4 - ERA5, on the 0.1° grid, three rungs: is the new data closer?
+                          (`model=Model.GFDL` judges the GFDL store instead: `era5gfdl`)
 
 Positive (red) means we read higher than the observations, the same sign as `diff_builder`.
 The comparison sits on the grid of the dataset being judged, with ERA5 looked up per cell
@@ -24,8 +25,9 @@ from ..aggregation import upsample
 from ..config import ERA5_WARMING_LEVELS, V3_STEP_DEG
 from ..indicators import Indicator, require
 from ..mapping import PlanEntry, property_plan
+from ..models import Model
 from .diff_builder import DIFF_DECIMALS
-from .output import Variant, write_features
+from .output import MODEL_VARIANTS, Variant, write_features
 from .stages import Coverage, Grid, from_change, load, subtract
 
 
@@ -75,10 +77,12 @@ def build_era5_v4_diff(
     *,
     factor: int = 1,
     limit: int | None = None,
+    model: Model = Model.MPI,
 ) -> tuple[Path, int, Coverage]:
     """Write one indicator's `v4 - ERA5` map. Returns (path, feature_count, coverage).
 
     `factor` selects the rung as in `builder.build`; the subtraction happens at native resolution.
+    `model` picks the store and the variant: `era5v4` for MPI, `era5gfdl` for GFDL.
     """
     ind = require(slug)
     if ind.transform is not None:
@@ -88,9 +92,10 @@ def build_era5_v4_diff(
 
     # No `to_change`: the v4 stores are absolute, like ERA5.
     plan = property_plan(ind, ERA5_WARMING_LEVELS)
-    grid = load(ind, plan)
+    grid = load(ind, plan, model)
     coverage = subtract(grid, _era5_on(slug, plan, grid.lat, grid.lon))
-    print(f"  {coverage.summary('v4', 'ERA5')}")
+    print(f"  {coverage.summary(model.source_id, 'ERA5')}")
 
-    path, n = _write(grid.coarsened(factor), ind, Variant.ERA5_V4, out_path, limit)
+    variant = MODEL_VARIANTS[model].era5
+    path, n = _write(grid.coarsened(factor), ind, variant, out_path, limit)
     return path, n, coverage
