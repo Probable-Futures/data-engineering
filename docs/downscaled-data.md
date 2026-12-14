@@ -39,7 +39,7 @@ GFDL stores are identical in format, grid, land mask, warming levels and variabl
 numbers differ. On the first two indicators compared, GFDL's baseline is ~0.4 °C warmer than MPI's
 with nearly the same warming by +3 °C, while on precipitation the two disagree on the *direction*
 of change in ~21% of land cells at +3 °C. Both stay v4; the map families built from GFDL carry a `gfdl`
-infix ([commands.md](commands.md#the-eleven-map-families)).
+infix ([commands.md](commands.md#the-twelve-map-families)).
 
 ## The file format: Zarr
 

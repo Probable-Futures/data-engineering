@@ -7,8 +7,9 @@
     era5-diff*  --reference v3|v4          ours minus the observations
     gfdl-diff*                             the GFDL model minus MPI (v4's model)
 
-The v4 commands (build*, pyramid, absolute*, era5-diff --reference v4) take `--model mpi|gfdl`;
-MPI is the default and GFDL publishes as its own families (gfdl, gfdlabs, era5gfdl).
+The v4 commands (build*, pyramid, diff*, absolute*, era5-diff --reference v4) take
+`--model mpi|gfdl`; MPI is the default and GFDL publishes as its own families (gfdl, gfdlv3,
+gfdlabs, era5gfdl).
 
 `coverage` reports what is on disk and which families each indicator can be built as.
 Run `hires-maps --help` for the full list.
@@ -134,38 +135,49 @@ def diff(
     factor: int = typer.Option(1, help="rung: 1=0.1° 2=0.2° 8=0.8°"),
     out: Path | None = typer.Option(None, help="output .geojsonld path"),
     limit: int | None = typer.Option(None, help="only emit the first N features (smoke test)"),
+    model: Model = typer.Option(Model.MPI, help=MODEL_HELP),
 ) -> None:
     """Build one indicator's comparison map: the new data minus the currently-live map."""
     ind = _resolve(slug)
-    _run(slug, lambda: geojson.build_diff(ind.slug, out, factor=factor, limit=limit))
+    _run(slug, lambda: geojson.build_diff(ind.slug, out, factor=factor, limit=limit, model=model))
 
 
 @app.command("diff-pyramid")
 def diff_pyramid(
     slug: str = typer.Argument(..., help="indicator slug, e.g. days-above-35c"),
+    model: Model = typer.Option(Model.MPI, help=MODEL_HELP),
 ) -> None:
     """Build the comparison map at every rung we publish (native + p02 + p08)."""
     ind = _resolve(slug)
     for f in PYRAMID_FACTORS:
-        _run(slug, lambda f=f: geojson.build_diff(ind.slug, factor=f))
+        _run(slug, lambda f=f: geojson.build_diff(ind.slug, factor=f, model=model))
 
 
 @app.command("diff-all")
 def diff_all(
     with_pyramid: bool = typer.Option(False, "--pyramid", help="build all rungs, not just native"),
     limit: int | None = typer.Option(None, help="per-indicator feature cap (smoke test)"),
+    model: Model = typer.Option(Model.MPI, help=MODEL_HELP),
 ) -> None:
-    """Build comparison maps for every indicator that has both new data and a live export."""
+    """Build comparison maps for every indicator with a --model store and a live export."""
     factors = _factors(with_pyramid)
-    buildable, no_live, unregistered = _on_disk(set(livemaps.available()))
-    typer.echo(f"building {len(buildable)} comparison maps × {len(factors)} rung(s)…")
+    buildable, no_live, unregistered = _on_disk(set(livemaps.available()), model=model)
+    typer.echo(
+        f"building {len(buildable)} {model.source_id}-vs-v3 comparison maps "
+        f"× {len(factors)} rung(s)…"
+    )
     if no_live:
         typer.echo(f"  no live export for: {', '.join(no_live)}")
     if unregistered:
         typer.echo(f"  not in the indicator registry: {', '.join(unregistered)}")
     for ind in buildable:
         for f in factors:
-            _run(ind.slug, lambda ind=ind, f=f: geojson.build_diff(ind.slug, factor=f, limit=limit))
+            _run(
+                ind.slug,
+                lambda ind=ind, f=f: geojson.build_diff(
+                    ind.slug, factor=f, limit=limit, model=model
+                ),
+            )
 
 
 @app.command("absolute")
@@ -394,6 +406,7 @@ def _families(ind: Indicator, mpi: bool, gfdl: bool, v3: bool, era5_file: bool) 
         Variant.GFDL_ABS: gfdl and ind.is_change,
         Variant.ERA5_GFDL: vs_era5 and gfdl,
         Variant.GFDL_MPI: gfdl and mpi,
+        Variant.GFDL_V3: gfdl and v3,
     }
     return [variant for variant, ok in can.items() if ok]
 

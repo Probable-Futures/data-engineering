@@ -34,6 +34,7 @@ class Variant(StrEnum):
     GFDL_ABS = "gfdlabs"  # a GFDL change map, published absolute
     ERA5_GFDL = "era5gfdl"  # GFDL - ERA5
     GFDL_MPI = "gfdlmpi"  # GFDL - MPI
+    GFDL_V3 = "gfdlv3"  # GFDL - v3
 
 
 @dataclass(frozen=True)
@@ -43,12 +44,17 @@ class ModelVariants:
     own: Variant  # the model itself
     absolute: Variant  # a change map republished absolute
     era5: Variant  # the model minus ERA5
+    v3: Variant  # the model minus the live v3 map
 
 
 # MPI keeps the original names: v4 was built from it before there was a second model.
 MODEL_VARIANTS: dict[Model, ModelVariants] = {
-    Model.MPI: ModelVariants(own=Variant.HIRES, absolute=Variant.ABS, era5=Variant.ERA5_V4),
-    Model.GFDL: ModelVariants(own=Variant.GFDL, absolute=Variant.GFDL_ABS, era5=Variant.ERA5_GFDL),
+    Model.MPI: ModelVariants(
+        own=Variant.HIRES, absolute=Variant.ABS, era5=Variant.ERA5_V4, v3=Variant.DIFF
+    ),
+    Model.GFDL: ModelVariants(
+        own=Variant.GFDL, absolute=Variant.GFDL_ABS, era5=Variant.ERA5_GFDL, v3=Variant.GFDL_V3
+    ),
 }
 
 # Variants written to their own folder rather than MTS_DIR. Must match `subdir` in VARIANTS
@@ -62,6 +68,7 @@ _VARIANT_DIRS = {
     Variant.GFDL_ABS: GFDL_MAPS_DIR,
     Variant.ERA5_GFDL: GFDL_MAPS_DIR,
     Variant.GFDL_MPI: GFDL_MAPS_DIR,
+    Variant.GFDL_V3: GFDL_MAPS_DIR,
 }
 
 

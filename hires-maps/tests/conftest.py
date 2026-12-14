@@ -171,11 +171,16 @@ def fake_era5(tmp_path, monkeypatch) -> Callable[..., Path]:
     return make
 
 
+def _build_gfdl_v3_diff(slug, out_path=None, **kwargs):
+    return build_diff(slug, out_path, model=Model.GFDL, **kwargs)
+
+
 COMPARISONS = {
     "diff": build_diff,
     "era5v3": build_era5_v3_diff,
     "era5v4": build_era5_v4_diff,
     "gfdlmpi": build_gfdl_diff,
+    "gfdlv3": _build_gfdl_v3_diff,
 }
 
 
@@ -183,8 +188,9 @@ COMPARISONS = {
 def compare(fake_store, live_export, fake_era5, monkeypatch, tmp_path):
     """Run one comparison build with `ours` and `theirs` at `LAND`. Returns (features, n, coverage).
 
-    `kind` is a `COMPARISONS` key: "diff" (v4 - v3), "era5v3" (v3 - ERA5), "era5v4" (v4 - ERA5) or
-    "gfdlmpi" (GFDL - MPI, where `ours` is the GFDL store and `theirs` the MPI one).
+    `kind` is a `COMPARISONS` key: "diff" (v4 - v3), "era5v3" (v3 - ERA5), "era5v4" (v4 - ERA5),
+    "gfdlmpi" (GFDL - MPI, where `ours` is the GFDL store and `theirs` the MPI one) or "gfdlv3"
+    (GFDL - v3, where `ours` is the GFDL store and `theirs` the live export).
     Values are a number or `{warming_level: number}`. `ours_only` adds an `OURS_ONLY` cell with no
     reference value; `theirs=None` writes no reference at all.
     """
@@ -203,13 +209,13 @@ def compare(fake_store, live_export, fake_era5, monkeypatch, tmp_path):
         if kind == "era5v3":
             live_export(ind.live_id, live_cells(ind, ours, ERA5_WARMING_LEVELS, cells))
         else:
-            ours_model = Model.GFDL if kind == "gfdlmpi" else None
+            ours_model = Model.GFDL if kind in ("gfdlmpi", "gfdlv3") else None
             land = ((0, 0), (0, 1)) if ours_only else ((0, 0),)
             fake_store(slug, ours, land=land, model=ours_model)
 
         if theirs is None:
             monkeypatch.setattr(era5, "ERA5_DIR", tmp_path / "no-era5-here")
-        elif kind == "diff":
+        elif kind in ("diff", "gfdlv3"):
             live_export(ind.live_id, live_cells(ind, theirs, WARMING_LEVELS, [LAND]))
         elif kind == "gfdlmpi":
             fake_store(slug, theirs, model=Model.MPI)

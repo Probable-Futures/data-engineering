@@ -1,6 +1,7 @@
-"""Tests for the second climate model: GFDL's own families, and the GFDL - MPI comparison.
+"""Tests for the second climate model: GFDL's own families, and the GFDL - MPI and GFDL - v3
+comparisons.
 
-The shared comparison contracts (precision, unknown slugs) run over `gfdlmpi` in
+The shared comparison contracts (precision, unknown slugs) run over `gfdlmpi` and `gfdlv3` in
 test_all_builders.py through the `compare` fixture.
 """
 
@@ -8,13 +9,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import read_features
+from conftest import all_props, read_features
 
 from hires_maps.config import WARMING_LEVELS
 from hires_maps.geojson import (
     MODEL_VARIANTS,
     Variant,
     build,
+    build_diff,
     build_era5_v4_diff,
     build_gfdl_diff,
     output,
@@ -44,6 +46,7 @@ def test_mpi_keeps_the_original_variant_names():
     assert MODEL_VARIANTS[Model.MPI].own is Variant.HIRES
     assert MODEL_VARIANTS[Model.MPI].absolute is Variant.ABS
     assert MODEL_VARIANTS[Model.MPI].era5 is Variant.ERA5_V4
+    assert MODEL_VARIANTS[Model.MPI].v3 is Variant.DIFF
 
 
 @pytest.mark.parametrize(
@@ -55,6 +58,7 @@ def test_mpi_keeps_the_original_variant_names():
         (Variant.GFDL_ABS, "-p02", "gfdl-geojson/40101-gfdlabs-p02.geojsonld"),
         (Variant.ERA5_GFDL, "", "gfdl-geojson/40101-era5gfdl.geojsonld"),
         (Variant.GFDL_MPI, "-p02", "gfdl-geojson/40101-gfdlmpi-p02.geojsonld"),
+        (Variant.GFDL_V3, "-p08", "gfdl-geojson/40101-gfdlv3-p08.geojsonld"),
     ],
 )
 def test_gfdl_output_paths(variant, suffix, expected):
@@ -154,3 +158,46 @@ def test_stores_on_different_grids_are_refused(fake_store, tmp_path):
     fake_store(TEMP, 10.0, lon=(-179.7, -179.6), model=Model.MPI)
     with pytest.raises(ValueError, match="grids differ"):
         build_gfdl_diff(TEMP, tmp_path / "out.geojsonld")
+
+
+# --- GFDL - v3 ---------------------------------------------------------------------------------
+
+
+def test_v3_comparison_of_gfdl_is_gfdlv3_and_reads_the_gfdl_store(
+    fake_store, live_export, default_paths
+):
+    fake_store(TEMP, 15.0, model=Model.MPI)
+    fake_store(TEMP, 15.6, model=Model.GFDL)
+    ind = require(TEMP)
+    live_export(ind.live_id, [(89.8, -179.8, all_props(ind, 15.0))])
+
+    mpi_path, _, _ = build_diff(TEMP)
+    gfdl_path, _, _ = build_diff(TEMP, model=Model.GFDL)
+
+    assert (mpi_path.name, gfdl_path.name) == ("40101-diff.geojsonld", "40101-gfdlv3.geojsonld")
+    assert read_features(mpi_path)[0]["properties"]["data_1c_mid"] == 0.0
+    assert read_features(gfdl_path)[0]["properties"]["data_1c_mid"] == pytest.approx(0.6)
+
+
+def test_sign_is_gfdl_minus_v3(compare):
+    [feature], _, coverage = compare("gfdlv3", TEMP, 15.4, 15.0)
+    assert all(v == pytest.approx(0.4) for v in feature["properties"].values())
+    assert (coverage.both, coverage.ours_only, coverage.theirs_only) == (1, 0, 0)
+
+
+def test_gfdl_v3_change_map_compares_baselines_then_changes(compare):
+    # GFDL: absolute 100 rising 10 a level. Live: an absolute baseline of 90, then changes of +4.
+    gfdl = {wl: 100.0 + 20 * (wl - 0.5) for wl in WARMING_LEVELS}
+    live = dict.fromkeys(WARMING_LEVELS, 4.0) | {0.5: 90.0}
+    [feature], _, _ = compare("gfdlv3", PRECIP, gfdl, live)
+    props = feature["properties"]
+    assert props["data_baseline_mid"] == 10.0
+    assert props["data_1c_mid"] == 6.0
+
+
+def test_gfdl_v3_needs_the_gfdl_store_not_the_mpi_one(fake_store, live_export, tmp_path):
+    fake_store(TEMP, 15.0, model=Model.MPI)
+    ind = require(TEMP)
+    live_export(ind.live_id, [(89.8, -179.8, all_props(ind, 15.0))])
+    with pytest.raises(FileNotFoundError, match="GFDL-ESM4"):
+        build_diff(TEMP, tmp_path / "out.geojsonld", model=Model.GFDL)

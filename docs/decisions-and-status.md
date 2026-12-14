@@ -38,7 +38,7 @@ The other families, all with commands in [`commands.md`](commands.md):
 | `era5v3` (v3 − ERA5) | 23 buildable, 22 published — 40607 has no `diffMap`. |
 | `era5v4` (v4 − ERA5) | 23 buildable, all 23 published. |
 | `abs` / `v3abs` (change maps as absolute) | Built for the change indicators; absolute stops are in `configs.ts`; the matching `pf_maps` rows are not written. |
-| `gfdl` / `gfdlabs` / `era5gfdl` / `gfdlmpi` (the second model) | Built for 40101 and 40601, the two GFDL stores downloaded so far; not yet published, and not yet in a MapBuilder registry. |
+| `gfdl` / `gfdlabs` / `era5gfdl` / `gfdlmpi` (the second model) | All published from the cloud server: `gfdl` 24, `gfdlmpi` 24, `gfdlabs` 4, `era5gfdl` 23 (40110 has no ERA5 file). MapBuilder registries are on the apps branch `feat/gfdl-maps`, not merged yet. `gfdlv3` (GFDL − v3) was added after: 23 buildable (G minus 40202, which has no v3 export), not yet built. |
 
 ## Decision log
 

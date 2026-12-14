@@ -8,7 +8,7 @@ export type MethodUsedForMid = "mean" | "median";
 
 /**
  * Diverging palette for the comparison variants (`--diff`, `--era5-diff`, `--era5-v4-diff`,
- * `--era5-gfdl-diff`, `--gfdl-mpi-diff`):
+ * `--era5-gfdl-diff`, `--gfdl-mpi-diff`, `--gfdl-v3-diff`):
  * blue = the first-named dataset reads lower, red = higher.
  *
  * - No hex here may appear in a climate ramp below, so a comparison never reads as a climate map.

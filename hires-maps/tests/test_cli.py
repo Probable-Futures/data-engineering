@@ -121,6 +121,22 @@ def test_diff_all_builds_only_indicators_with_a_live_export(recorded):
     assert "no live export for: average-temperature" in result.output
 
 
+def test_diff_all_with_gfdl_gates_on_the_gfdl_store_and_passes_the_model(recorded, monkeypatch):
+    _stores(monkeypatch, KNOWN, ["average-temperature", "days-above-35c"])
+    monkeypatch.setattr(livemaps, "available", lambda: ["40101"])
+    result = _invoke("diff-all", "--model", "gfdl", "--pyramid")
+    assert [(c["slug"], c["factor"], c["model"]) for c in recorded["build_diff"]] == [
+        ("average-temperature", f, Model.GFDL) for f in cli.PYRAMID_FACTORS
+    ]
+    assert "building 1 GFDL-ESM4-vs-v3 comparison maps" in result.output
+    assert "no live export for: days-above-35c" in result.output
+
+
+def test_diff_defaults_to_mpi(recorded):
+    _invoke("diff", "days-above-35c")
+    assert recorded["build_diff"][0]["model"] is Model.MPI
+
+
 def test_diff_all_calls_an_unregistered_slug_unregistered_not_missing_a_live_export(
     recorded, monkeypatch
 ):
@@ -158,12 +174,13 @@ def test_coverage_lists_the_families_each_indicator_can_be_built_as(recorded, mo
     ]  # fmt: skip
     # A change map also gets the absolute republishes; a GFDL store adds the GFDL families.
     assert _coverage_row(result.output, "total-annual-precipitation")[2:] == [
-        "yes", "yes", "yes", "—", "hires", "diff", "abs", "v3abs", "gfdl", "gfdlabs", "gfdlmpi"
+        "yes", "yes", "yes", "—", "hires", "diff", "abs", "v3abs", "gfdl", "gfdlabs", "gfdlmpi",
+        "gfdlv3",
     ]  # fmt: skip
     assert _coverage_row(result.output, "frost-nights")[2:] == ["—", "—", "—", "—", "—"]
     assert (
         "buildable: hires 3, diff 2, era5 2, era5v3 1, era5v4 2, abs 1, v3abs 1, "
-        "gfdl 1, gfdlabs 1, era5gfdl 0, gfdlmpi 1"
+        "gfdl 1, gfdlabs 1, era5gfdl 0, gfdlmpi 1, gfdlv3 1"
     ) in result.output
 
 

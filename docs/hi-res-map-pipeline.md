@@ -29,7 +29,7 @@ described in [`downscaled-data.md`](downscaled-data.md), every command is in
 | **ERA5** | reanalysis — gridded observations at 0.25°, the yardstick v3 and v4 are judged against |
 | **rung** | one complete copy of a map at one cell size, published as its own tileset over a band of zooms |
 | **pyramid** | all the rungs of one map — coarse cells when zoomed out, fine cells when zoomed in |
-| **variant** | which map family a build belongs to (`hires`, `diff`, `era5`, …); the infix in every file and tileset id. All eleven are listed in [`commands.md`](commands.md#the-eleven-map-families). |
+| **variant** | which map family a build belongs to (`hires`, `diff`, `era5`, …); the infix in every file and tileset id. All twelve are listed in [`commands.md`](commands.md#the-twelve-map-families). |
 
 ## Hard constraints
 
@@ -102,7 +102,7 @@ Each coarse rung is an N×N block average of the **native** grid
 
 | Variants | Native grid | Rungs: suffix, cell size, zooms |
 |---|---|---|
-| `hires`, `diff`, `era5v4`, `abs`, `gfdl`, `gfdlabs`, `era5gfdl`, `gfdlmpi` | 0.1° | `""` 0.1° z4–5 · `-p02` 0.2° z2–3 · `-p08` 0.8° z0–1 |
+| `hires`, `diff`, `era5v4`, `abs`, `gfdl`, `gfdlabs`, `era5gfdl`, `gfdlmpi`, `gfdlv3` | 0.1° | `""` 0.1° z4–5 · `-p02` 0.2° z2–3 · `-p08` 0.8° z0–1 |
 | `era5` | 0.25° | `""` 0.25° z2–5 (single rung) |
 | `era5v3`, `v3abs` | 0.2° | `""` 0.2° z2–5 (single rung) |
 
@@ -170,7 +170,7 @@ in its own order:
 | Builder | Order |
 |---|---|
 | `build` (`hires`, `gfdl`; `abs`, `gfdlabs` skip the change) | transform → coarsen → land mask → change |
-| `build_diff` (`diff`) | transform → change → subtract live → coarsen → land mask |
+| `build_diff` (`diff`, `gfdlv3`) | transform → change → subtract live → coarsen → land mask |
 | `build_gfdl_diff` (`gfdlmpi`) | transform → change, on both stores → subtract MPI → coarsen → land mask |
 | `build_era5_map` (`era5`) | mask only — no transform, no change |
 | `build_era5_v4_diff` (`era5v4`, `era5gfdl`) | subtract ERA5 → coarsen → land mask |
@@ -386,8 +386,9 @@ store `stages.load` opens.
 | `gfdlabs` | `absolute --model gfdl` | a GFDL change map as absolute — `abs` for the second model |
 | `era5gfdl` | `era5-diff --reference v4 --model gfdl` | GFDL − ERA5 — `era5v4` for the second model |
 | `gfdlmpi` | `gfdl-diff` | GFDL − MPI |
+| `gfdlv3` | `diff --model gfdl` | GFDL − v3 — `diff` for the second model |
 
-All four are 0.1° pyramids, written to one folder, `data/mapbox/mts/gfdl-geojson/`, and publish as
+All five are 0.1° pyramids, written to one folder, `data/mapbox/mts/gfdl-geojson/`, and publish as
 map version 4; the infix is the only thing that tells a GFDL tileset from an MPI one ([why](decisions-and-status.md#a-second-model-is-a-family-under-v4-not-a-new-map-version)).
 
 **`gfdlmpi` compares published values**, like `diff`: both stores go through the transform and,
@@ -397,6 +398,12 @@ second is where they differ most: on precipitation MPI gets wetter by +3 °C whe
 drier, and the two disagree on the direction of change in ~21% of land cells at +3 °C. The grids are
 identical, so the subtraction is cell for cell, and only cells where both models have a value are
 emitted. The build refuses two stores on different grids rather than misalign them.
+
+**`gfdlv3` is `diff` with the GFDL store**: the same detail comparison against the live v3 map,
+the same parent lookup and the same coastline fringe left out. It mixes two changes at once — the
+new downscaling and the other climate model — so it is read beside `diff` (the downscaling alone)
+and `gfdlmpi` (the model alone). 40202 has no v3 export, so it has no `gfdlv3` map, as it has no
+`diff`.
 
 ## Things that look like bugs but are not
 

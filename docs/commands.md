@@ -1,6 +1,6 @@
 # Command reference — building and publishing the experimental maps
 
-Every command used to build, publish and register the eleven experimental map families. How the
+Every command used to build, publish and register the twelve experimental map families. How the
 builds work is in [`hi-res-map-pipeline.md`](hi-res-map-pipeline.md).
 
 Three steps, always in this order:
@@ -13,13 +13,13 @@ SQL                                           # style id -> a pf_maps row the ap
 
 Nothing is published until step 2, and nothing appears in the app until step 3.
 
-## The eleven map families
+## The twelve map families
 
 They differ only in what a cell means and which grid it sits on, so they differ only by an infix in
-every filename and tileset id. v4 has two climate models behind it — **MPI** (what `hires`, `abs`
-and `era5v4` are built from) and **GFDL** — and both publish as map version 4, told apart by the
+every filename and tileset id. v4 has two climate models behind it — **MPI** (what `hires`, `diff`,
+`abs` and `era5v4` are built from) and **GFDL** — and both publish as map version 4, told apart by the
 infix: `probablefutures.40601-hires-west-v4` is MPI, `probablefutures.40601-gfdl-west-v4` is GFDL.
-Every GFDL family, the two comparisons included, is written to one folder, `mts/gfdl-geojson/`.
+Every GFDL family, the three comparisons included, is written to one folder, `mts/gfdl-geojson/`.
 
 | Variant | What a cell means | Grid | Rungs | Output folder | Colour ramp |
 |---|---|---|---|---|---|
@@ -34,10 +34,13 @@ Every GFDL family, the two comparisons included, is written to one folder, `mts/
 | `gfdlabs` | a GFDL change map republished as absolute | 0.1° | 3 | `mts/gfdl-geojson/` | `absoluteMap` |
 | `era5gfdl` | GFDL − ERA5 — `era5v4` for the second model | 0.1° | 3 | `mts/gfdl-geojson/` | `diffMap` |
 | `gfdlmpi` | GFDL − MPI — *do the two models agree* | 0.1° | 3 | `mts/gfdl-geojson/` | `diffMap` |
+| `gfdlv3` | GFDL − v3 — `diff` for the second model | 0.1° | 3 | `mts/gfdl-geojson/` | `diffMap` |
 
 **Sign convention for the comparison families:** positive (red) means the **first-named**
 dataset reads higher, so on `era5v3`, `era5v4` and `era5gfdl` red means we read hotter or wetter
-than was observed, and on `gfdlmpi` that GFDL reads higher than MPI. Run both ERA5 comparisons
+than was observed, on `gfdlmpi` that GFDL reads higher than MPI, and on `gfdlv3` that GFDL reads
+higher than the live v3 map. `gfdlv3` mixes two changes — the new downscaling and the other model —
+so read it beside `diff` and `gfdlmpi`, which separate them. Run both ERA5 comparisons
 and the migration argument becomes a number — see
 [Verified results](decisions-and-status.md#verified-results).
 
@@ -61,13 +64,14 @@ a successful one prints e.g. `days-above-35c: wrote 1,234 features -> 40105-hire
 | `gfdlabs` | `absolute SLUG --model gfdl` | `absolute-pyramid SLUG --model gfdl` | — |
 | `era5gfdl` | `era5-diff SLUG --reference v4 --model gfdl` | add `--pyramid` | `era5-diff-all --reference v4 --model gfdl [--pyramid]` |
 | `gfdlmpi` | `gfdl-diff SLUG [--factor 1\|2\|8]` | `gfdl-diff SLUG --pyramid` | `gfdl-diff-all [--pyramid]` |
+| `gfdlv3` | `diff SLUG --model gfdl [--factor 1\|2\|8]` | `diff-pyramid SLUG --model gfdl` | `diff-all --model gfdl [--pyramid]` |
 
 `--factor` picks the rung: `1` = 0.1° (z4–5), `2` = 0.2° (z2–3), `8` = 0.8° (z0–1). The `-all`
 commands accept `--limit N` too.
 
 **`--model mpi|gfdl`** picks which store a v4 build reads, and with it the family: `mpi` (the
-default) gives `hires` / `abs` / `era5v4`, `gfdl` gives `gfdl` / `gfdlabs` / `era5gfdl`. It is a
-usage error on the v3 comparison, which has no model to pick. The `-all` commands with `--model gfdl`
+default) gives `hires` / `diff` / `abs` / `era5v4`, `gfdl` gives `gfdl` / `gfdlv3` / `gfdlabs` /
+`era5gfdl`. It is a usage error on `era5-diff --reference v3`, which has no model to pick. The `-all` commands with `--model gfdl`
 build every indicator that has a GFDL store, so a new download is picked up without code changes.
 
 `era5-diff`'s `--reference` defaults to `v3`, so the bare command judges the map live today.
@@ -118,6 +122,7 @@ npm run create-tilesets -- <id> [<id> ...] [variant flag] [--suffix=-N] [--publi
 | `--gfdl-absolute` | `gfdlabs`, 3 rungs | `gfdl-geojson/{id}-gfdlabs[-p02\|-p08].geojsonld` |
 | `--era5-gfdl-diff` | `era5gfdl`, 3 rungs | `gfdl-geojson/{id}-era5gfdl[-p02\|-p08].geojsonld` |
 | `--gfdl-mpi-diff` | `gfdlmpi`, 3 rungs | `gfdl-geojson/{id}-gfdlmpi[-p02\|-p08].geojsonld` |
+| `--gfdl-v3-diff` | `gfdlv3`, 3 rungs | `gfdl-geojson/{id}-gfdlv3[-p02\|-p08].geojsonld` |
 
 One variant flag per run; every flag's settings come from `VARIANTS` in `vector-tiles/hires.ts`.
 Modifiers:
@@ -204,7 +209,7 @@ Build commands run from `hires-maps/`, publish commands from `vector-tiles/`. Th
 |---|---|
 | **V4** — every v4 store (28) | 40101 40102 40103 40104 40105 40106 40107 40110 40201 40202 40203 40204 40205 40206 40207 40301 40302 40303 40304 40305 40601 40613 40614 40616 40701 40702 40703 40704 |
 | **E5** — every ERA5 file (24) | 40101 40102 40103 40104 40105 40106 40107 40201 40202 40203 40204 40205 40206 40207 40301 40302 40303 40304 40305 40601 40607 40613 40614 40616 |
-| **G** — every GFDL store downloaded so far (2) | 40101 40601 — `hires-maps coverage` lists the current set |
+| **G** — every GFDL store (24) | 40101 40102 40103 40104 40105 40106 40107 40110 40201 40202 40203 40204 40205 40206 40207 40301 40302 40303 40304 40305 40601 40613 40614 40616 — `hires-maps coverage` lists the current set |
 
 | Family | Build | Publish (`npm run create-tilesets -- <ids> <flag>`) |
 |---|---|---|
@@ -216,9 +221,10 @@ Build commands run from `hires-maps/`, publish commands from `vector-tiles/`. Th
 | `abs` | `absolute-pyramid` for each slug below | 40601 40613 40614 40616 40703 40704, `--absolute` |
 | `v3abs` | `v3-absolute` for each slug below, plus `dry-hot-days` | 40601 40607 40613 40614 40616 40703 40704, `--v3-absolute` |
 | `gfdl` | `hires-maps build-all --model gfdl --pyramid` | G, `--gfdl` |
-| `gfdlabs` | `absolute-pyramid SLUG --model gfdl` for each change slug in G | the change ids in G (40601 today), `--gfdl-absolute` |
+| `gfdlabs` | `absolute-pyramid SLUG --model gfdl` for each change slug in G | the change ids in G (40601 40613 40614 40616), `--gfdl-absolute` |
 | `era5gfdl` | `hires-maps era5-diff-all --reference v4 --model gfdl --pyramid` | G ∩ E5, `--era5-gfdl-diff` |
 | `gfdlmpi` | `hires-maps gfdl-diff-all --pyramid` | G, `--gfdl-mpi-diff` |
+| `gfdlv3` | `hires-maps diff-all --model gfdl --pyramid` | G minus 40202, `--gfdl-v3-diff` |
 
 The change-indicator slugs for `abs` and `v3abs`: `total-annual-precipitation` (40601),
 `wettest-day` (40613), `snowy-days` (40614), `wettest-90-days` (40616), `average-water-balance`

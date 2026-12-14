@@ -40,7 +40,8 @@ export type PyramidVariant =
   | "gfdl"
   | "gfdlabs"
   | "era5gfdl"
-  | "gfdlmpi";
+  | "gfdlmpi"
+  | "gfdlv3";
 
 export type Palette = "map" | "diffMap" | "absoluteMap";
 
@@ -115,9 +116,9 @@ export const VARIANTS: Record<PyramidVariant, VariantSpec> = {
     subdir: "",
     palettes: ["absoluteMap"],
   },
-  // The second climate model. v4 is MPI, so `hires`, `abs` and `era5v4` are MPI; these are the same
-  // three built from the GFDL store, plus GFDL - MPI. Same map version (v4): only the infix differs.
-  // All four read from their own folder, gfdl-geojson.
+  // The second climate model. v4 is MPI, so `hires`, `diff`, `abs` and `era5v4` are MPI; these are
+  // the same four built from the GFDL store, plus GFDL - MPI. Same map version (v4): only the infix
+  // differs. All five read from their own folder, gfdl-geojson.
   gfdl: {
     flag: "--gfdl",
     label: "gfdl",
@@ -146,6 +147,14 @@ export const VARIANTS: Record<PyramidVariant, VariantSpec> = {
     flag: "--gfdl-mpi-diff",
     label: "gfdlmpi",
     description: "comparison (GFDL - MPI)",
+    rungs: HIRES_RUNGS,
+    subdir: "gfdl-geojson",
+    palettes: ["diffMap"],
+  },
+  gfdlv3: {
+    flag: "--gfdl-v3-diff",
+    label: "gfdlv3",
+    description: "comparison (GFDL - v3)",
     rungs: HIRES_RUNGS,
     subdir: "gfdl-geojson",
     palettes: ["diffMap"],
